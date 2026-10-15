@@ -1,0 +1,56 @@
+groups:
+  - name: chrononode
+    rules:
+      - alert: ChronoNodeApiDown
+        expr: up{job="chrononode"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ChronoNode API is unreachable"
+          description: "Prometheus cannot scrape the chrononode target for 2m."
+
+      - alert: ChronoNodeIngestStalled
+        expr: rate(chrononode_blocks_archived_total[30m]) == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ingest stalled on {{ $labels.chain }}"
+          description: "No blocks archived for 30m — check the ingest service and upstream RPC."
+
+      - alert: ChronoNodeIngestErrors
+        expr: increase(chrononode_ingest_errors_total[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ingest errors on {{ $labels.chain }}"
+          description: "{{ $value }} ingest errors in 10m."
+
+      - alert: ChronoNodeStorageFailures
+        expr: increase(chrononode_storage_operations_total{success="false"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Storage backend failures ({{ $labels.backend }})"
+          description: "{{ $value }} failed {{ $labels.operation }} operations in 10m — data path is degraded."
+
+      - alert: ChronoNodeAttestationFailures
+        expr: increase(chrononode_attestations_submitted_total{success="false"}[30m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Attestation submission failing"
+          description: "{{ $value }} failed attestation submissions in 30m — dormancy oracle pipeline is broken."
+
+      - alert: ChronoNodeProofRejections
+        expr: increase(chrononode_proofs_verified_total{valid="false"}[30m]) > 5
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated proof verification rejections"
+          description: "{{ $value }} invalid proofs in 30m — check for corruption or a mismatched verifier."

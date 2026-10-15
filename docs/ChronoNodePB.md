@@ -3,6 +3,11 @@ Version: 1.1
 Date: June 21, 2025
 Authors: ChronoNode Development Team
 
+> **STATUS: HISTORICAL (v1).** Superseded by
+> [`ChronoNode_v2_Efficiency_Spec.md`](ChronoNode_v2_Efficiency_Spec.md). Sections 2.3, 4.2,
+> 5, 6, 7 (ZK-SNARKs, $CHN token, Consensus Layer) are dead. Sections 1 (problem statement)
+> and 3 (audience) remain the canonical motivation. Do not build from this document.
+
 1. Executive Summary
 1.1. The Blockchain Data Deluge & Centralization Threat
 The rapid growth of major public blockchains, notably Bitcoin, has led to blockchain sizes exceeding several terabytes. This escalating data volume presents critical challenges:

@@ -93,16 +93,27 @@ BaaLS block -> ChronoBlock protobuf -> IPFS/local storage -> SQLite index -> que
 
 ```
 crates/
-|-- chrononode-core/           # Models, traits, proof logic, error types (no I/O)
-|-- chrononode-adapter-sdk/    # Adapter registry and utilities
-|-- chrononode-adapter-mock/   # Deterministic mock chain for testing
-|-- chrononode-adapter-baals/  # BaaLS JSON-RPC adapter
-|-- chrononode-adapter-localfile/  # Local file import adapter
-`-- chrononode-cli/            # CLI binary: adapters, storage, index, API, verification
-proto/                         # Protobuf schema (ChronoBlock, ChronoTx, ChronoEvent)
-tests/                         # Integration tests
-docs/                          # Architecture and design docs
+|-- chrononode-core/            # Models, traits, proof logic, signing, dormancy (no I/O)
+|-- chrononode-cli/             # CLI binary: adapters, storage, index, API, verification
+|-- chrononode-sdk/             # Rust async client SDK
+|-- chrononode-adapter-sdk/     # Adapter registry and retry utilities
+|-- chrononode-adapter-mock/    # Deterministic mock chain for testing
+|-- chrononode-adapter-baals/   # BaaLS JSON-RPC adapter
+|-- chrononode-adapter-localfile/   # Local file import adapter
+|-- chrononode-adapter-bitcoin/     # bitcoind JSON-RPC (full node)
+|-- chrononode-adapter-bitcoin-light/  # Esplora/Blockstream REST
+|-- chrononode-adapter-doge/        # BlockCypher REST
+|-- chrononode-adapter-ethereum/    # Ethereum JSON-RPC
+|-- chrononode-adapter-luckylode/   # verusd-family JSON-RPC (EmberHash)
+`-- chrononode-zkvm-program/    # SP1 guest program (workspace-excluded; runs in zkVM)
+proto/                          # Protobuf schema (ChronoBlock, ChronoTx, ChronoEvent)
+sdk/python/                     # Python SDK
+deploy/                         # systemd, docker, Caddy, Prometheus, Grafana, k8s
+docs/                           # Architecture, specs, integration guides
 ```
+
+The v2 architecture and what remains to be built:
+[`docs/ChronoNode_v2_Efficiency_Spec.md`](docs/ChronoNode_v2_Efficiency_Spec.md).
 
 ## CLI Commands
 
@@ -135,6 +146,24 @@ chrononode stats --chain mock
 chrononode backup --chain mock --out backup.db
 chrononode restore --chain mock --from backup.db
 
+# Checkpoint anchoring
+chrononode checkpoint anchor --chain bitcoin --height 1000    # upload to Arweave
+
+# Watch list & dormancy (dormancy-oracle track)
+chrononode watch add --chain bitcoin --address <addr> [--evm-wallet 0x...]
+chrononode watch import --chain bitcoin --file watchlist.txt
+chrononode watch list --chain bitcoin
+chrononode watch remove --chain bitcoin --address <addr>
+chrononode dormancy scan --chain bitcoin [--current-height N]
+chrononode dormancy status --chain bitcoin --address <addr>
+chrononode prove --chain bitcoin --address <addr> --zkvm sp1 [--mock]  # SP1 proof
+
+# Address evidence
+chrononode ev summary --chain bitcoin --address <addr>
+chrononode ev txs --chain bitcoin --address <addr>
+chrononode ev activity --chain bitcoin --address <addr>
+chrononode ev transfer --chain bitcoin --txid <txid> --expected-to <addr> --api-url <url>
+
 # API Server
 chrononode serve --port 8080 --chain mock
 
@@ -148,25 +177,54 @@ Start the API server with `chrononode serve`, then:
 
 ```bash
 GET  /health
+GET  /metrics                              # Prometheus metrics
+GET  /api-docs                             # OpenAPI/Swagger UI
+
+# Chains & blocks
 GET  /v1/chains
 GET  /v1/chains/{chain_id}/blocks/{height}
 GET  /v1/chains/{chain_id}/blocks?from=0&to=100
-GET  /v1/chains/{chain_id}/blocks/hash/{hash}
-POST /v1/chains/{chain_id}/checkpoints     # Create checkpoint
-GET  /v1/checkpoints/{checkpoint_id}
+GET  /v1/chains/{chain_id}/blocks/hash/{block_hash}
+
+# Proofs & checkpoints
 GET  /v1/chains/{chain_id}/proofs/block/{height}
 POST /v1/proofs/verify
+POST /v1/proofs/verify/sp1                 # verify an SP1 Groth16 proof
+GET  /v1/proofs/{address}/sp1              # generate SP1 dormancy proof
+GET  /v1/checkpoints/{checkpoint_id}
+POST /v1/chains/{chain_id}/checkpoints     # create checkpoint
+GET  /v1/chains/{chain_id}/checkpoints/{height}/anchor
+
+# Transactions, events, artifacts
 GET  /v1/chains/{chain_id}/txs/sender/{sender}
 GET  /v1/chains/{chain_id}/txs/recipient/{recipient}
 GET  /v1/chains/{chain_id}/events/{event_type}
-GET  /metrics                              # Prometheus metrics
-GET  /api-docs                             # OpenAPI/Swagger UI
+POST /v1/artifacts
+GET  /v1/artifacts/{content_hash}
+GET  /v1/artifacts/{content_hash}/bytes
+
+# Addresses, dormancy, attestations
+GET  /v1/chains/{chain_id}/addresses/{address}/last-seen
+GET  /v1/chains/{chain_id}/addresses/{address}/dormancy
+GET  /v1/chains/{chain_id}/addresses/{address}/dormancy/proof
+GET  /v1/chains/{chain_id}/addresses/{address}/evidence
+GET  /v1/attestations
+POST /v1/attestations/submit
+
+# GraphQL & JSON-RPC
+GET/POST /graphql                          # + GraphiQL playground
+POST /rpc
 ```
+
+Mutating endpoints require `CHRONONODE_API_KEY`; without it they return 503.
 
 ## Status
 
-Active development with live VPS deployment for API + ingest services.
-Core archival, proof, dormancy, attestation, and EVM submission flows are implemented and covered by passing tests.
+Active development with live VPS deployment for API + ingest services (bitcoin-light
+and dogecoin watch lists). Core archival, Merkle proof, dormancy, attestation, and
+EVM submission flows are implemented and covered by passing tests. The SP1 zkVM
+dormancy-proof track is feature-gated and pre-production. Outstanding work is tracked
+in [`TODO.md`](TODO.md).
 
 ## License
 

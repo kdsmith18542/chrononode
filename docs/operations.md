@@ -33,6 +33,31 @@ Optional: run local IPFS on the same VPS:
 docker compose --profile ipfs up -d
 ```
 
+## IPFS-first (stateless) deployment
+
+The v2 model keeps only CID pointers locally; raw blocks live in content-addressed
+storage. The default `local_fs` backend keeps every block on the VPS disk — fine for
+small chains, but it is *not* the stateless configuration. To run pointer-only:
+
+```bash
+CHRONONODE_STORAGE_BACKEND=ipfs \
+CHRONONODE_IPFS_API_URL=http://127.0.0.1:5001 \
+chrononode ingest --chain luckylode --follow
+```
+
+or with Pinata instead of a local node (`CHRONONODE_STORAGE_BACKEND=pinata` +
+`CHRONONODE_PINATA_JWT`). Effects:
+
+- Disk usage drops to the SQLite index (~64 bytes/block of pointers) + cache.
+- Query latency now depends on the IPFS/Pinata fetch; the local `CacheLayer`
+  absorbs hot blocks.
+- Losing the node is survivable: the index + CIDs are enough to re-fetch
+  everything and re-verify against Merkle checkpoints.
+- Reorg/repair flows re-pin rather than rewrite local files.
+
+Use `backend = "fallback"` (primary `local_fs` + secondary `ipfs`) when migrating
+an existing archive off local disk.
+
 ## Systemd (single VPS)
 
 ChronoNode includes production-ready unit templates under:

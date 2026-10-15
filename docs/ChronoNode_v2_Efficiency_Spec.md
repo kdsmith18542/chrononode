@@ -1,370 +1,352 @@
-# ChronoNode v2.0 — Bootstrapped Efficiency Specification
+# ChronoNode v2.0 — Specification
 
 **Version**: 2.0
 **Date**: May 2026
-**Status**: Design Phase — replaces ZK-SNARK ambitions with Merkle proofs and IPFS indexing for solo-dev viability.
-**Supersedes**: Sections 2.3, 4.2, 5, 6, 7 of PB.md where ZK-SNARKs, $CHN token, and Consensus Layer are referenced. All TB.md Rust tech stack, microservices, API design, observability, and testing sections remain intact and are incorporated by reference.
+**Status**: Living spec — describes the deployed system, not a proposal.
+
+ChronoNode v2.0 is a single-node, verifiable archival layer. It stores blockchain
+history in decentralized storage, keeps only pointer metadata locally, and serves
+queries with Merkle inclusion proofs. This document supersedes `CN2SPEC.md` (draft,
+removed) and sections of the v1 blueprint. Where this document and the code differ,
+the code is correct — open an issue against this file.
+
+**Supersedes**: Sections 2.3, 4.2, 5, 6, 7 of `ChronoNodePB.md` (ZK-SNARKs, $CHN
+token, Consensus Layer). The Rust stack, API design, observability, and testing
+sections of `ChronoNodeTB.md` remain the implementation backbone.
 
 ---
 
-## 1. Core Pivot: Stateless Archival with Verifiable Pointers
+## 1. The Pivot
 
-### 1.1 The Shift
+v1.x assumed a decentralized network of incentivized operators running ZK-provers, a
+consensus chain, and a native token. That architecture requires a team, funding, and a
+launched network before it delivers any value.
 
-The v1.x specification assumed a decentralized network of incentivized operators running ZK-provers, a consensus blockchain, and a native token economy. That architecture requires a team, funding, and a launched network before it delivers value.
-
-**v2.0 changes the model from "hosting terabytes" to "verifying pointers":**
+v2.0 changes the model from **hosting data** to **verifying pointers**:
 
 | Concept | v1.x | v2.0 |
-|---------|------|------|
-| Storage model | Host full chain history on operator SSDs | Store raw blocks on IPFS/Arweave; keep only CID index locally |
-| Verification | ZK-SNARKs for state transitions | Merkle inclusion proofs (implementable today) |
-| Economic model | $CHN token, DAO, staking, slashing | Pay-as-you-go IPFS pinning + VPS; token deferred to post-traction |
-| Network model | Decentralized operator network | Single-node operation; federated later |
-| Multi-chain | Bitcoin + Ethereum + Solana from day 1 | BaaLS first; add chains as adapter plugins |
-| Budget | $200-500/mo (operator-grade hardware) | **$25-50/mo** (VPS + pinning service) |
+|--------|------|------|
+| Storage | Full chain history on operator SSDs | Raw blocks in IPFS/Arweave; local index holds 64-byte pointers |
+| Verification | ZK-SNARKs for state transitions | Merkle inclusion proofs (implemented today) |
+| Economics | $CHN token, DAO, staking, slashing | VPS + pay-as-you-go pinning |
+| Network | Decentralized operators | One node; federation later |
+| Multi-chain | BTC + ETH + Solana from day one | BaaLS first; chains added as adapter crates |
+| Budget | $200–500/mo operator hardware | $28–33/mo |
 
-### 1.2 What Stays From v1.x
+An optional second track exists for app-ledger use cases (the Resurgence dormancy
+oracle, §7): it produces SP1 Groth16 zkVM proofs. It is additive — archival
+verification remains Merkle-based, per §4.4.
 
-The entire Rust microservice architecture, API design, event system, observability stack, and multi-chain adapter pattern from `ChronoNodeTB.md` remain the implementation backbone. This document specifies what changes — everything else carries forward.
+## 2. Architecture
 
----
-
-## 2. The Four-Layer Architecture
+Four layers, implemented as crates in one Rust workspace:
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│ LAYER 4: Query API Gateway (query-api-svc)                  │
-│ GraphQL + JSON-RPC + gRPC. Merkle proofs in responses.      │
-│ Built with axum + async-graphql + jsonrpsee (from TB.md)    │
-├─────────────────────────────────────────────────────────────┤
-│ LAYER 3: Metadata Index (indexing-svc)                      │
-│ SQLite local index: {chain_id, height, block_hash → CID}.   │
-│ 10M blocks = ~640MB on disk. (~$0 cost with VPS SSD)        │
-│ PostgreSQL for structured queries on recent data.            │
-├─────────────────────────────────────────────────────────────┤
-│ LAYER 2: Cold Storage Gateway (dsn-gateway-svc)             │
-│ IPFS for active retrieval. Arweave for permanent pins.      │
-│ Rust IPFS client (rust-libp2p / ipfs-api).                  │
-│ Pay Pinata ($20/mo) or run self-hosted IPFS node.           │
-├─────────────────────────────────────────────────────────────┤
-│ LAYER 1: Chain Ingestion (CACs — ChronoNode Archival Clients)│
-│ Syncs with BaaLS (primary), later Vigil, external L1s.       │
-│ Serializes blocks as Protobuf → pushes to IPFS → records CID.│
-│ Rust + tokio + protobuf + ipfs-api.                          │
-└─────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│ LAYER 4: Query API Gateway      (chrononode-cli/src/api/)     │
+│ REST + GraphQL + JSON-RPC. Merkle proofs in responses.        │
+├──────────────────────────────────────────────────────────────┤
+│ LAYER 3: Metadata Index         (chrononode-cli/src/index/)   │
+│ SQLite (default) / PostgreSQL. {chain, height, hash → CID}.   │
+├──────────────────────────────────────────────────────────────┤
+│ LAYER 2: Cold Storage Gateway   (chrononode-cli/src/storage/) │
+│ local_fs, IPFS, Pinata, Arweave (Irys), S3, fallback.         │
+├──────────────────────────────────────────────────────────────┤
+│ LAYER 1: Chain Ingestion (CAC)  (chrononode-adapter-*/)       │
+│ JSON-RPC / REST adapters → ChronoBlock → protobuf+zstd.       │
+└──────────────────────────────────────────────────────────────┘
 ```
 
 ### 2.1 Layer 1: Chain Ingestion (CAC)
 
-The CAC connects to a running BaaLS node (or any supported chain RPC) and processes new blocks:
+Each supported chain is an adapter crate implementing the `ChainAdapter` trait from
+`chrononode-core` (`chain_id`, `display_name`, `block_model`, `hash_algorithm`,
+`latest_height`, `fetch_block`, `fetch_block_by_hash`; `fetch_range` has a default
+implementation). See `docs/adapter-authoring.md`.
 
-1. **Sync**: Connect to BaaLS node via its JSON-RPC API (already built in BaaLS)
-2. **Serialize**: Convert each block to a compact Protobuf `ChronoBlock` message (see Section 8)
-3. **Push to IPFS**: Upload serialized block, receive a Content Identifier (CID)
-4. **Index CID**: Store `{chain_id, block_height, block_hash → CID, merkle_root}` in the local SQLite index
-5. **Discard raw data**: Delete the block from local disk — the CID is the sole reference
+One archive cycle per block:
 
-**Key insight**: The CAC never stores full chain history. It only stores 64-byte pointers per block.
+1. **Fetch** the block via the adapter into the canonical `ChronoBlock` model.
+2. **Serialize** to Protobuf, then zstd-compress (§6).
+3. **Store** the bytes in the configured `StorageBackend`; receive a storage pointer
+   (content hash / CID).
+4. **Index** `{chain_id, height, block_hash, backend, pointer, merkle_root}` in SQLite.
+5. **Checkpoint** — every `checkpoint_size` blocks (default 1000) a Merkle root is
+   computed over the range and signed by the operator keypair.
 
-### 2.2 Layer 2: Cold Storage Gateway (DSN Gateway)
+### 2.2 Layer 2: Cold Storage Gateway
 
-Handles all communication with decentralized storage:
+`StorageBackend` implementations (feature/env-selectable via
+`CHRONONODE_STORAGE_BACKEND`):
 
-- **IPFS (primary)**: For active, frequently-accessed recent blocks. Uses either a self-hosted IPFS node or Pinata's pinning API.
-- **Arweave (permanent)**: For genesis blocks, checkpoint blocks (every 1,000th block), and critical state snapshots. One-time payment per byte stored.
-- **Fallback**: If IPFS retrieval fails, the CAC can re-fetch from the source BaaLS node and re-pin.
+| Backend | Role |
+|---------|------|
+| `local_fs` | Default. Content-addressed files under the data dir. |
+| `ipfs` | Active retrieval; self-hosted node. |
+| `pinata` | Managed IPFS pinning. |
+| `arweave` | Permanent pins via Irys HTTP API; used for checkpoint anchoring. |
+| `s3` | S3-compatible object storage. |
+| `fallback` | Primary + secondary; serves reads from whichever is healthy, repairs the other. |
 
-**BaaLS community pinning (future)**: Once BaaLS has active users, wallets can optionally pin shards of chain history, creating a distributed storage layer at $0 marginal cost. Not required for v2.0 launch.
+If a stored block fails integrity checks, the pipeline re-fetches from the source
+chain and re-pins (`chrononode repair`, repair policies in config).
 
-### 2.3 Layer 3: Metadata Index (Indexing Service)
+### 2.3 Layer 3: Metadata Index
 
-A local, lightweight database that maps blockchain identifiers to storage locations:
+SQLite is the primary index and holds all pointer metadata; PostgreSQL is available
+for structured/recent-data queries (`CHRONONODE_INDEX_BACKEND=postgres`). The
+`mongodb` and `scylla` values are compatibility aliases: unless compiled with that
+feature they resolve to SQLite.
 
-- **SQLite** (primary): `{chain_id, block_height, block_hash, cid, merkle_root, timestamp}` — covers 100% of indexing
-- **PostgreSQL** (optional, for structured queries): Transaction-level indexing (sender, recipient, amount, method) for recent blocks
-- **Storage math**: 64 bytes per row × 10M blocks = 640MB. Fits on any VPS.
+Storage math: ~64 bytes of pointers per block. 10M blocks ≈ 640 MB of index — fits
+any VPS. Note that with `local_fs` (the default) the node still holds raw block bytes
+on the same disk; running IPFS/Pinata/S3 as the backend is what realizes the
+"stores nothing" model.
 
 ### 2.4 Layer 4: Query API Gateway
 
-Unchanged from `ChronoNodeTB.md` Section 2.6. Provides:
+- **REST** — blocks, ranges, proofs, checkpoints, txs, events, address evidence
+- **GraphQL** — `/graphql` with GraphiQL playground
+- **JSON-RPC** — `/rpc` (jsonrpsee)
+- **OpenAPI** — Swagger UI at `/api-docs`
+- **Ops** — `/health`, `/metrics` (Prometheus)
 
-- **GraphQL**: Flexible historical queries (block by height, transaction by hash, account history)
-- **JSON-RPC**: Compatibility with existing blockchain tooling
-- **gRPC**: High-performance internal and external access
-- **Merkle proofs**: Every response optionally includes a Merkle inclusion proof the client can verify against a known state root (Section 5)
-- **Rate limiting, auth, caching**: As specified in TB.md Section 2.6
+Every proof response carries a Merkle inclusion proof the client can verify against
+the signed checkpoint root (§4). Rate limiting (token bucket), API-key auth for
+mutating endpoints, and `page`/`per_page` pagination are implemented.
 
----
+gRPC was specified for v1 internal traffic and is **not implemented**; the single-node
+deployment does not need it.
 
 ## 3. Data Flow: End-to-End
 
 ```
-BaaLS Node produces Block #500
-         │
-         ▼
-[CAC] Serialize block → ChronoBlock protobuf (400-800 bytes for typical block)
-         │
-         ▼
-[CAC] Push to IPFS → receives CID: QmXyZ...
-         │
-         ▼
-[CAC] Write to SQLite: (baals, 500, 0xabc..., QmXyZ..., 0xdef...)
-         │
-         ▼
-[CAC] Delete local block copy
-         │
-    ─ ─ ─ later ─ ─ ─
-         │
-[User] Query: "Give me BaaLS Block #500"
-         │
-         ▼
-[query-api-svc] Lookup SQLite → CID: QmXyZ...
-         │
-         ▼
-[dsn-gateway-svc] Fetch from IPFS → ChronoBlock bytes
-         │
-         ▼
-[query-api-svc] Deserialize → return block + Merkle proof → User verifies
+Adapter (baals / bitcoin-light / doge / …)
+   │  JSON-RPC or REST
+   ▼
+ChronoBlock (canonical model)
+   │  serialize_block(): protobuf → zstd(3), 1-byte framing header
+   ▼
+StorageBackend.put()  ──► content hash / CID  ──► SQLite index row
+   │                                                  (backend, pointer, merkle_root)
+   ▼                                                  │
+every N blocks (default 1000) ◄───────────────────────┘
+   │
+   ▼
+CheckpointBuilder ──► Merkle root + ed25519 signature ──► stored, optionally anchored
+                                                        to Arweave / on-chain tx hash
+
+User query ──► index lookup ──► storage fetch ──► block + Merkle proof ──► client verifies
 ```
 
----
+## 4. Verification Strategy
 
-## 4. Verification Strategy: Merkle Proofs (Not ZK-SNARKs)
+### 4.1 Merkle Proofs
 
-### 4.1 How It Works
+Every `checkpoint_size` blocks (default 1000), the node computes a Merkle root over
+the block hashes in the range:
 
-Every N blocks (default: N=1,000), the CAC computes a **checkpoint Merkle root** of all block hashes in that range and stores it. When a user requests any block, the API response includes:
+- Leaf hash: SHA-256 over a length-prefixed domain-separated encoding
+  (`chrononode:v1:block` tag, chain_id, height, block_hash, storage backend, storage
+  pointer) — see `docs/proof-model.md`.
+- Tree: standard binary Merkle tree; odd levels duplicate the last node.
+- The checkpoint root is signed by the operator's ed25519 keypair
+  (`chrononode init` generates it) so clients can distinguish a genuine checkpoint
+  from a fabricated one.
 
-1. The requested block data
-2. A Merkle inclusion proof that the block hash is part of the checkpoint root
-3. The checkpoint root itself (signed by the CAC or verifiable against chain state)
+A block query returns the block data, the inclusion proof, and the checkpoint root;
+verification is `MerkleProof.verify(leaf, root)` locally.
 
-The user verifies: `MerkleProof.verify(block_hash, checkpoint_root) → true/false`
+### 4.2 Checkpoint Anchoring
 
-### 4.2 Why Merkle Proofs Instead of ZK-SNARKs
+Checkpoints can be anchored externally for historical verifiability: uploaded to
+Arweave (via Irys) with the TX id stored in the `checkpoint_anchors` table, or
+referenced by an on-chain transaction hash. A systemd timer performs weekly
+idempotent anchoring of the latest checkpoint.
 
-| Factor | ZK-SNARKs | Merkle Proofs |
-|--------|-----------|---------------|
-| Implementation complexity | 6-12 months of specialized crypto work | Standard library call |
-| Proof generation cost | Heavy CPU/GPU, minutes per proof | Essentially free (SHA-256) |
-| Proof size | ~200 bytes (Groth16) | ~1KB for 1,000-leaf tree |
-| Verification cost | ~3ms (depends on curve) | ~0.01ms |
-| Requires trusted setup | Yes (for Groth16) | No |
-| Library maturity in Rust | Active but complex (arkworks, halo2) | Production-grade (rs-merkle, sha2) |
-| Sufficient security for archival | Yes | Yes — same security model as Bitcoin SPV |
+### 4.3 Why Merkle, Not ZK-SNARKs
 
-### 4.3 Checkpoint Verification
+| Factor | ZK-SNARKs | Merkle |
+|--------|-----------|--------|
+| Implementation cost | 6–12 months specialized crypto | Standard library call |
+| Generation cost | Heavy CPU/GPU, minutes | Effectively free (SHA-256) |
+| Proof size | ~200 bytes (Groth16) | ~1 KB per 1,000-leaf tree |
+| Verification | ~3 ms | ~0.01 ms |
+| Trusted setup | Yes (Groth16) | No |
+| Sufficient for archival | Yes | Yes — Bitcoin-SPV-grade security |
 
-To prevent the CAC from fabricating checkpoints, each checkpoint root is **signed by the CAC's key** and the signature is verified against a known CAC public key. In a federated future, multiple CACs cross-sign each other's checkpoints.
+### 4.4 ZK Path (Implemented Only for the Dormancy Track)
 
-### 4.4 ZK-SNARK Path (Future Research — Not v2.0)
-
-ZK-SNARKs are pushed to the "Future Research" appendix. They would enable:
-
-- Compressing an entire 1,000-block checkpoint proof into ~200 bytes
-- Allowing light clients to verify chain history without downloading any blocks
-- Enabling recursive proof composition for multi-chain state verification
-
-But none of this is required for a functional archival layer. Merkle proofs provide equivalent security with a fraction of the implementation cost.
-
----
+The v2 archival layer does not use ZK proofs. The one exception is the SP1 Groth16
+track built for the Resurgence dormancy oracle (§7): an SP1 guest program proves
+dormancy-window arithmetic, enabling trustless on-chain minting without a trusted
+oracle key. It is feature-gated (`--features zkvm`), not part of CI, and not yet
+production-deployed. General-purpose ZK state proofs remain Future Research.
 
 ## 5. Multi-Chain Support
 
-### 5.1 Adapter Plugin Pattern
+Chains are adapter crates. Registered adapters (`chrononode adapters`):
 
-The CAC architecture from TB.md Section 2.1 is preserved: each chain gets its own adapter implementing the `ChainAdapter` trait (Rust):
+| Adapter | Chain | Source | Block model |
+|---------|-------|--------|-------------|
+| `mock` | mock | deterministic, testing | — |
+| `baals` | baals | BaaLS JSON-RPC | app-ledger |
+| `localfile` | local-file | local JSON files | — |
+| `bitcoin` | bitcoin | bitcoind JSON-RPC (full node) | UTXO |
+| `bitcoin-light` | bitcoin | Esplora/Blockstream REST | UTXO |
+| `doge` | dogecoin | BlockCypher REST | UTXO |
+| `ethereum` | ethereum | Ethereum JSON-RPC | account |
+| `luckylode` | luckylode | verusd-family JSON-RPC (EmberHash) | UTXO |
 
-```rust
-trait ChainAdapter {
-    async fn sync_blocks(&self, from_height: u64) -> Vec<ChronoBlock>;
-    fn chain_id(&self) -> &str;
-    fn block_model(&self) -> BlockModel; // UTXO, Account, or Custom
-}
-```
+Chains beyond this list are added by writing an adapter crate — no core changes
+(`docs/adapter-authoring.md`). **Development focus: `luckylode` and `baals`** — the
+ecosystem chains. BTC/DOGE remain the production dormancy-oracle path (28 BTC + 5
+DOGE watched addresses); other adapters are frozen as-is.
 
-### 5.2 Supported Chains (Phased)
+## 6. Wire Format
 
-| Phase | Chain | Adapter Complexity | Rationale |
-|-------|-------|--------------------|-----------|
-| Phase 1 (now) | **BaaLS** | Low | Same developer, JSON-RPC API already built, UTXO model |
-| Phase 2 | Vigil (Decred fork) | Medium | Go codebase, but wire protocol is well-documented |
-| Phase 3 | Bitcoin | High | Existing Rust bitcoin libraries, high value |
-| Phase 3 | Ethereum | High | ethers-rs available, but EVM state is complex |
-
-### 5.3 BaaLS as the Reference Implementation
-
-BaaLS is the ideal first chain because:
-- It exposes a JSON-RPC API (already built: `rusty-jsonrpc` crate)
-- Its block structure is simple (index, timestamp, transactions, metadata)
-- The developer controls both the source chain and the archival layer, enabling tight integration
-- Proving ChronoNode works with BaaLS creates a demonstration for external chains
-
----
-
-## 6. Realistic Budget
-
-### 6.1 Monthly Operating Costs
-
-| Component | Provider | Cost | Notes |
-|-----------|----------|------|-------|
-| VPS (compute + SSD) | Hetzner CX22 / DigitalOcean Basic | **$5-7/mo** | 2 vCPU, 4GB RAM, 40GB SSD |
-| IPFS pinning | Pinata (dedicated gateway) | **$20/mo** | 50GB pinned, 500GB bandwidth. Self-hosted IPFS drops this to $0 but costs VPS disk. |
-| Arweave (permanent pins) | Arweave | **~$2-5/mo** | Genesis blocks + checkpoints only (~10MB/mo for BaaLS) |
-| Domain | Namecheap | **~$1/mo** | Annual purchase |
-| Monitoring | Grafana Cloud free tier | **$0** | For single-node operation |
-| **Total** | | **$28-33/mo** | |
-
-### 6.2 Scaling Costs
-
-| Growth Stage | Additional Cost | Trigger |
-|-------------|----------------|---------|
-| 2nd chain added | +$0-5/mo | Each additional chain adds ~10MB of checkpoint data to Arweave |
-| Self-hosted IPFS | +$10-20/mo for disk | When pinned data exceeds Pinata free tier |
-| PostgreSQL for rich queries | +$0 | Included in VPS for small-to-medium datasets |
-| Second VPS for HA | +$5-7/mo | When uptime SLA becomes critical |
-
-### 6.3 What This Budget Doesn't Cover
-
-- A launched `$CHN` token (requires legal, smart contract audit, exchange listing)
-- Hardware for ZK-proof generation (requires GPU instances at $200+/mo)
-- A team to maintain multiple chain adapters simultaneously
-- 24/7 on-call operations support
-
-These are post-traction concerns. The v2.0 budget covers a fully functional archival layer for BaaLS that runs 24/7.
-
----
-
-## 7. What Is Removed From v1.x (And Why)
-
-| v1.x Component | v2.0 Disposition | Reason |
-|---------------|-----------------|--------|
-| ZK-SNARK/STARK proof generation (zkp-prover-svc) | **Removed** → Future Research | Requires specialized crypto expertise, GPU hardware, trusted setup |
-| ChronoNode Consensus Layer (CL) | **Removed** → Future Work | Requires launched token economy; overkill for single-node archival |
-| $CHN Token & Tokenomics | **Removed** → Future Work | Requires legal, audit, exchange listing, community; premature |
-| DAO Governance | **Removed** → Future Work | No token, no DAO |
-| Operator staking/slashing | **Removed** → Future Work | Requires CL + token |
-| Rust-based ZK-prover microservice | **Removed** → Future Research | Replaced by Merkle proof library call |
-| Hardware acceleration (GPU/FPGA/ASIC for ZK) | **Removed** → Future Research | Solves a problem v2.0 doesn't have |
-| Team & Advisor placeholder sections | **Removed** | Solo dev project |
-| Legal & Compliance placeholder sections | **Removed** | No token, no regulatory concern at this stage |
-| Filecoin/Storj DSN integration | **Deferred** | IPFS + Arweave sufficient for v2.0 |
-| Cross-chain data orchestration (CCIP, LayerZero) | **Deferred** | Requires multiple supported chains first |
-
-### What Is Preserved From v1.x
-
-- Rust microservice architecture (CAC, CQS, indexing-svc, query-api-svc)
-- GraphQL + JSON-RPC + gRPC API design (TB.md Section 2.6)
-- Event-driven inter-service communication (TB.md Section 2.8)
-- Prometheus + Grafana + OpenTelemetry observability (TB.md Section 7)
-- Docker + Kubernetes deployment model (TB.md Section 5.3)
-- Property-based testing, fuzzing, benchmarking (TB.md Section 5.2)
-- Cross-chain adapter plugin pattern (TB.md Section 2.1)
-- PostgreSQL indexing for structured queries (TB.md Section 2.5)
-- DSN Gateway abstraction for storage backends (TB.md Section 2.4)
-
----
-
-## 8. Protobuf Schema: ChronoBlock
-
-Compact binary serialization of chain data for IPFS storage. Replaces JSON to minimize storage and bandwidth.
+Blocks are stored as Protobuf + zstd, not JSON. Schema: `proto/chrononode.proto`.
 
 ```protobuf
 syntax = "proto3";
+package chrononode.v1;
 
 message ChronoBlock {
-    string chain_id = 1;          // "baals", "vigil", "bitcoin"
-    uint64 height = 2;            // Block index
-    bytes block_hash = 3;         // 32 bytes
-    bytes prev_hash = 4;          // 32 bytes
-    uint64 timestamp = 5;         // Unix seconds
-    uint64 nonce = 6;             // Mining nonce (PoW) or block index (PoA)
-    repeated ChronoTx transactions = 7;
-    bytes extra_data = 8;         // Chain-specific metadata
+  uint32 schema_version = 1;      // 1
+  string chain_id = 2;
+  uint64 height = 3;
+  bytes block_hash = 4;
+  bytes prev_hash = 5;
+  uint64 timestamp = 6;
+  string block_model = 7;         // "Utxo" | "Account" | …
+  string hash_algorithm = 8;      // "sha256" | "emberhash" | …
+  repeated ChronoTx transactions = 9;
+  repeated ChronoEvent events = 10;
+  bytes extra_data = 11;          // chain-specific JSON
 }
 
 message ChronoTx {
-    bytes tx_hash = 1;            // 32 bytes
-    bytes sender = 2;             // Variable length (public key or address)
-    bytes recipient = 3;          // Variable length
-    uint64 amount = 4;            // Native token value
-    uint64 nonce = 5;             // Sender nonce
-    bytes payload = 6;            // Contract call data, memo, etc.
-    uint64 gas_limit = 7;
-    uint64 gas_used = 8;          // If available
+  bytes tx_hash = 1; bytes sender = 2; bytes recipient = 3;
+  uint64 amount = 4; uint64 nonce = 5;
+  bytes payload = 6; uint64 gas_limit = 7; uint64 gas_used = 8;
+  bytes extra_data = 9;
+}
+
+message ChronoEvent {
+  string event_type = 1; bytes emitter = 2;
+  uint64 tx_index = 3; uint64 event_index = 4; bytes payload = 5;
 }
 ```
 
----
+Framing: `[0x00]` + protobuf bytes, or `[0x01]` + zstd(protobuf, level 3). The byte
+is a compression flag; deserialization branches on it (`archive/serializer.rs`).
+`ChronoBlock` is content-addressed by its hash — identical blocks deduplicate
+automatically.
 
-## 9. Implementation Roadmap
+## 7. Dormancy Oracle Track (Add-On)
 
-### Phase 1: BaaLS Archival MVP (4-6 weeks)
-
-| Week | Deliverable | Files |
-|------|-------------|-------|
-| 1-2 | Protobuf schema + Rust codegen. SQLite index schema. | `proto/chrononode.proto`, `src/storage/index.rs` |
-| 2-3 | BaaLS CAC adapter: sync blocks via JSON-RPC, serialize to protobuf, push to IPFS. | `src/adapters/baals_adapter.rs` |
-| 3-4 | DSN Gateway: IPFS upload/retrieval via `ipfs-api` or `rust-libp2p`. Pinata integration. | `src/dsn/ipfs_gateway.rs` |
-| 4-5 | Query API: GraphQL endpoint for `getBlock(height)`, `getTx(hash)`, `getAccountHistory(address)`. | `src/api/graphql.rs` |
-| 5-6 | Merkle checkpoint generation + proof delivery in API responses. Integration test: BaaLS block → archived → queried → verified. | `src/verification/merkle.rs` |
-
-### Phase 2: Production Hardening (2-3 weeks)
-
-- Dockerfile + docker-compose for single-command deployment
-- Prometheus metrics: blocks indexed, IPFS latency, query QPS
-- Grafana dashboard (import from existing `dashboards/chrononode-dashboard.json`)
-- Rate limiting, API key authentication
-- Arweave integration for permanent checkpoint pins
-
-### Phase 3: Multi-Chain (Ongoing)
-
-- Vigil CAC adapter (Decred wire protocol)
-- External L1 adapters (Bitcoin, Ethereum) as community interest grows
-- Federated verification: multiple CACs cross-signing checkpoints
-
----
-
-## 10. Integration With Other Projects
-
-### 10.1 BaaLS ↔ ChronoNode
-
-BaaLS provides the chain data. ChronoNode archives it. The integration is a one-way data flow:
+ChronoNode also runs a live dormancy oracle for the Resurgence protocol — an
+app-ledger use case that reuses the archival pipeline:
 
 ```
-BaaLS Node (JSON-RPC) → ChronoNode CAC → IPFS + SQLite → Query API
+Watch list ─► activity index ─► dormancy scan (threshold per chain)
+   ─► DormancyProof (ed25519-signed, production path)
+      └─ SP1 Groth16 proof (--features zkvm, pre-production)
+   ─► BaaLS attestation ─► EVM submitter ─► RewardDistributor (Arbitrum Sepolia)
 ```
 
-No modifications needed to BaaLS. ChronoNode consumes BaaLS's existing JSON-RPC API.
+Production path (verified end-to-end 2026-05-24): ed25519-signed proofs attested on
+BaaLS and submitted to `RewardDistributor.submitDormancyProof()` via a trusted
+oracle role. The SP1 path (`prove --zkvm sp1`, `SP1DormancyVerifier`,
+`RewardDistributor.verifyAndMint()`) removes the trusted-oracle requirement but is
+not yet production-deployed — see `TODO.md` and `PHASE7_SP1_OPERATIONS.md`.
 
-### 10.2 CanvasContracts ↔ ChronoNode
+This track is why an archival node carries any ZK code at all. It is not part of the
+archival verification model.
 
-CanvasContracts compiles visual graphs to WASM smart contracts that run on BaaLS. ChronoNode archives the deployment and execution history, providing:
+## 8. Budget
 
-- Historical contract state for the Canvas debugger
-- "Time travel" debugging: rewind a contract to any past block
-- Verifiable proof that a contract was deployed at a specific block
+Solo-operator monthly cost for one VPS:
 
-### 10.3 Trellis ↔ ChronoNode (Future)
+| Component | Provider | Cost |
+|-----------|----------|------|
+| VPS (2 vCPU / 4 GB / 40 GB SSD) | Hetzner CX22 or equivalent | $5–7 |
+| IPFS pinning | Pinata (or self-hosted → $0 + disk) | $20 |
+| Arweave permanent pins | checkpoints only (~10 MB/mo) | $2–5 |
+| Domain | annual | ~$1 |
+| Monitoring | Grafana Cloud free tier | $0 |
+| **Total** | | **$28–33** |
 
-When Trellis is production-ready, its .NET nodes can serve as additional CAC sources. The Protobuf schema is language-agnostic — a .NET Protobuf implementation can push to the same IPFS storage layer.
+Self-hosting IPFS trades the $20 for ~$10–20 of VPS disk once pinned data exceeds the
+free tier. A second VPS for HA adds $5–7 when uptime becomes critical.
 
----
+## 9. Removed From v1.x (And Why)
 
-## Appendix A: Future Research (Not Roadmap)
+| v1.x component | v2.0 disposition | Reason |
+|----------------|------------------|--------|
+| ZK-SNARK/STARK prover service | Removed → Future Research | Crypto expertise, GPU hardware, trusted setup |
+| Consensus Layer | Removed → Future Work | Needs a token economy; overkill for single-node |
+| $CHN token & tokenomics | Removed → Future Work | Legal, audit, listing, community — premature |
+| DAO governance | Removed | No token, no DAO |
+| Operator staking/slashing | Removed | Requires CL + token |
+| Hardware acceleration (GPU/FPGA/ASIC) | Removed → Future Research | Solves a problem v2.0 doesn't have |
+| Filecoin/Storj DSN | Deferred | IPFS + Arweave are sufficient |
+| Cross-chain orchestration (CCIP, LayerZero) | Deferred | Needs 3+ supported chains first |
 
-- **ZK-SNARKs for state transition proofs**: Revisit when Rust ZK libraries mature and GPU proving is accessible. Current estimate: 2027+.
-- **$CHN token economy**: Revisit when ChronoNode has 3+ active chain adapters, external users, and a demonstrated willingness to pay for archival access.
-- **Decentralized operator network**: Revisit when multiple independent operators want to run ChronoNode nodes.
-- **Hardware-accelerated ZK proving**: Revisit when ZK-SNARKs are re-evaluated.
-- **Cross-chain data orchestration**: Revisit when ChronoNode supports 3+ chains and cross-chain DApps request the feature.
+Preserved from v1.x: the Rust microservice crate layout, REST/GraphQL/JSON-RPC API
+design, the `ChainAdapter` plugin pattern, PostgreSQL indexing option, the DSN
+gateway abstraction, Prometheus/Grafana observability, Docker/k8s deployment, and
+the property/benchmark testing stack.
 
----
+## 10. Ecosystem Integration
 
-## Appendix B: Related Documents
+- **BaaLS → ChronoNode**: one-way data flow. BaaLS exposes JSON-RPC; ChronoNode
+  consumes it as the reference adapter. No BaaLS changes needed
+  (`docs/baals-integration.md`).
+- **CanvasContracts → ChronoNode**: ChronoNode archives contract deployment and
+  execution history, enabling historical state for the Canvas debugger and verifiable
+  "deployed at block X" proofs.
+- **BaaLS community pinning (later)**: wallets could optionally pin shards of chain
+  history, distributing storage at $0 marginal cost. Not required for v2.0.
+- **Trellis → ChronoNode (future)**: .NET nodes as additional CAC sources; the
+  Protobuf schema is language-agnostic.
 
-- `ChronoNodePB.md` — Original v1.1 project blueprint (348 lines). Still valid for vision, problem statement, audience.
-- `ChronoNodeTB.md` — Original v1.5 technical specification (944 lines). Still valid for Rust crate list, microservice design, observability, deployment, all API specs. **ZK sections (2.3, 2.8 ZKP parts) are superseded by this document.**
-- `ChronoNodeMonetization.md` — Original monetization strategy (67 lines). Superseded by this document's Section 6. Token model deferred to post-traction.
-- `todo.md` — Development roadmap (727 lines). Phase 1 tasks in this document replace the original Phase 1-3 tasks. Remaining todo.md items for advanced features (ZKP, CL, cross-chain) are deferred.
+## 11. Implementation Status
+
+### Implemented
+
+- Layer 1: 8 adapters, follow-mode ingest, repair pipeline, retry/backoff
+- Layer 2: 6 storage backends incl. fallback + re-pin-on-failure
+- Layer 3: SQLite + PostgreSQL index (MongoDB/Scylla aliases → SQLite)
+- Layer 4: REST + GraphQL + JSON-RPC + OpenAPI, rate limiting, API-key auth, pagination
+- Verification: Merkle proofs, signed checkpoints, Arweave/on-chain anchoring
+- Wire format: Protobuf + zstd with versioned schema
+- Dormancy oracle: watch list, dormancy scan, ed25519 proofs, BaaLS attestation,
+  EVM submission (production path); SP1 Groth16 track (pre-production)
+- Address evidence: archive-backed `AddressEvidenceAdapter` for the focus chains
+  (`chrononode ev` + `/v1/.../evidence` on luckylode/baals via the local index),
+  provider-backed for BTC/DOGE; LACE multi-source evidence layer with confidence tiers
+- Ops: docker compose, systemd units + timers, Caddy, fail2ban, Prometheus metrics +
+  alert rules, Grafana dashboard, k8s manifests
+- SDKs: Rust (`chrononode-sdk`), Python (`sdk/python`)
+- Tests: ~150 workspace tests; property tests (Merkle/proof/signing invariants);
+  Criterion benchmarks
+
+### Open (see `TODO.md` for the live list)
+
+- SP1 track: real-proof E2E on Arbitrum Sepolia; security audit; then migrate off the
+  trusted `DORMANCY_ORACLE_ROLE`; ship the guest ELF in docker
+- IPFS-first deployment defaults (today `local_fs` default keeps raw blocks local)
+- gRPC gateway
+- Federated checkpoint cross-signing (multiple operators)
+
+## 12. Appendix A: Future Research (Not Roadmap)
+
+- **ZK-SNARKs for state-transition proofs**: revisit when Rust ZK libraries mature and
+  GPU proving is accessible. Estimate 2027+.
+- **$CHN token economy**: revisit at 3+ active adapters, external users, demonstrated
+  willingness to pay.
+- **Decentralized operator network**: revisit when multiple independent operators
+  want to run ChronoNode nodes.
+- **Cross-chain data orchestration**: revisit at 3+ chains with cross-chain demand.
+- **RocksDB index backend**: if index size ever outgrows SQLite's comfort zone.

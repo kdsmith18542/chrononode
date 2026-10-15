@@ -10,6 +10,7 @@ services:
       CHRONONODE_PINATA_GATEWAY_BASE: ${CHRONONODE_PINATA_GATEWAY_BASE:-https://gateway.pinata.cloud}
       CHRONONODE_PINATA_JWT: ${CHRONONODE_PINATA_JWT:-}
       CHRONONODE_INDEX_BACKEND: ${CHRONONODE_INDEX_BACKEND:-sqlite}
+      CHRONONODE_SP1_ELF: ${CHRONONODE_SP1_ELF:-/usr/local/share/chrononode/elf/chrononode-zkvm-program}
       CHRONONODE_POSTGRES_URL: ${CHRONONODE_POSTGRES_URL:-postgres://chrononode:chrononode@postgres:5432/chrononode}
     volumes:
       - chrononode-data:/home/chrononode/.local/share/chrononode
@@ -33,6 +34,7 @@ services:
       CHRONONODE_PINATA_JWT: ${CHRONONODE_PINATA_JWT:-}
       CHRONONODE_API_KEY: ${CHRONONODE_API_KEY:-}
       CHRONONODE_INDEX_BACKEND: ${CHRONONODE_INDEX_BACKEND:-sqlite}
+      CHRONONODE_SP1_ELF: ${CHRONONODE_SP1_ELF:-/usr/local/share/chrononode/elf/chrononode-zkvm-program}
       CHRONONODE_POSTGRES_URL: ${CHRONONODE_POSTGRES_URL:-postgres://chrononode:chrononode@postgres:5432/chrononode}
     volumes:
       - chrononode-data:/home/chrononode/.local/share/chrononode

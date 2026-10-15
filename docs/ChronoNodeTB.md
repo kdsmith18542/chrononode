@@ -3,6 +3,12 @@ Version: 1.5
 Date: June 21, 2025
 Authors: ChronoNode Development Team
 
+> **STATUS: HISTORICAL (v1).** Superseded by
+> [`ChronoNode_v2_Efficiency_Spec.md`](ChronoNode_v2_Efficiency_Spec.md). The ZK sections
+> (2.3, 2.8 ZKP parts), token/consensus/DAO sections are dead. The Rust crate list,
+> microservice layout, API design, observability, deployment, and testing sections remain
+> a useful implementation reference — verify against the code before relying on details.
+
 1. Introduction & Scope
 1.1. Purpose
 This document provides a comprehensive technical specification for the ChronoNode ecosystem. It details the architectural design, core components, chosen technologies, and key implementation considerations necessary for developing, deploying, and operating ChronoNode services.
