@@ -101,6 +101,7 @@ async fn setup_test_server() -> (String, TempDir) {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
 
     let app = build_router(state);

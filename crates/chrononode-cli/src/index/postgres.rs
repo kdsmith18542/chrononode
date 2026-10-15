@@ -326,7 +326,7 @@ impl PostgresIndex {
         anchor_chain_id: &str,
         anchor_tx_hash: &[u8; 32],
     ) -> Result<()> {
-        sqlx::query(
+        let result = sqlx::query(
             "UPDATE merkle_checkpoints SET anchored_chain_id = $1, anchored_tx_hash = $2 WHERE checkpoint_id = $3",
         )
         .bind(anchor_chain_id)
@@ -335,6 +335,12 @@ impl PostgresIndex {
         .execute(&self.pool)
         .await
         .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        if result.rows_affected() == 0 {
+            return Err(chrononode_core::CoreError::Storage(format!(
+                "checkpoint not found: {}",
+                checkpoint_id
+            )));
+        }
         Ok(())
     }
 
@@ -485,10 +491,18 @@ impl PostgresIndex {
                     for (vout_idx, out_val) in vout.iter().enumerate() {
                         let val_btc = out_val.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
                         let amount = (val_btc * 100_000_000.0).round() as i64;
-                        let address = out_val
-                            .get("scriptPubKey")
-                            .and_then(|s| s.get("address"))
-                            .and_then(|a| a.as_str());
+                        let address = out_val.get("scriptPubKey").and_then(|s| {
+                            s.get("address")
+                                .and_then(|a| a.as_str())
+                                .map(|a| a.to_string())
+                                .or_else(|| {
+                                    s.get("addresses")
+                                        .and_then(|a| a.as_array())
+                                        .and_then(|a| a.first())
+                                        .and_then(|a| a.as_str())
+                                        .map(|a| a.to_string())
+                                })
+                        });
                         sqlx::query(
                             "INSERT INTO utxos
                              (chain_id, tx_hash_hex, vout_index, address, amount, block_height, spent_block_height)
@@ -1152,14 +1166,25 @@ impl PostgresIndex {
     }
 
     pub async fn is_address_watched(&self, chain_id: &str, address: &str) -> Result<bool> {
-        let row: Option<(String,)> = sqlx::query_as(
-            "SELECT address FROM watched_addresses WHERE chain_id = $1 AND address = $2",
-        )
-        .bind(chain_id)
-        .bind(address)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        // Match across key forms: the watch list stores the raw address
+        // string while ingest probes with hex-encoded adapter bytes.
+        let keys = chrononode_core::evidence::address_index_keys(address);
+        let placeholders = (2..=keys.len() + 1)
+            .map(|i| format!("${}", i))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT address FROM watched_addresses WHERE chain_id = $1 AND address IN ({})",
+            placeholders
+        );
+        let mut query = sqlx::query_as::<_, (String,)>(&sql).bind(chain_id);
+        for key in &keys {
+            query = query.bind(key);
+        }
+        let row: Option<(String,)> = query
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
         Ok(row.is_some())
     }
 
@@ -1195,15 +1220,115 @@ impl PostgresIndex {
         chain_id: &str,
         address: &str,
     ) -> Result<Option<(u64, String)>> {
-        let row: Option<(i64, String)> = sqlx::query_as(
-            "SELECT block_height, tx_hash_hex FROM address_activity WHERE chain_id = $1 AND address = $2",
+        // Match across key forms (raw watch entries vs hex-keyed activity).
+        let keys = chrononode_core::evidence::address_index_keys(address);
+        let placeholders = (2..=keys.len() + 1)
+            .map(|i| format!("${}", i))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT block_height, tx_hash_hex FROM address_activity
+             WHERE chain_id = $1 AND address IN ({}) ORDER BY block_height DESC, last_seen_at DESC LIMIT 1",
+            placeholders
+        );
+        let mut query = sqlx::query_as::<_, (i64, String)>(&sql).bind(chain_id);
+        for key in &keys {
+            query = query.bind(key);
+        }
+        let row: Option<(i64, String)> = query
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        Ok(row.map(|(h, tx)| (h as u64, tx)))
+    }
+
+    /// Last-seen activity over any of `address_keys` (raw strings and hex
+    /// encodings): the watched-address activity log first, then the
+    /// transaction index as fallback.
+    pub async fn get_address_last_seen(
+        &self,
+        chain_id: &str,
+        address_keys: &[String],
+    ) -> Result<Option<chrononode_core::evidence::LastSeen>> {
+        use chrononode_core::evidence::LastSeen;
+        if address_keys.is_empty() {
+            return Ok(None);
+        }
+        let placeholders = (2..=address_keys.len() + 1)
+            .map(|i| format!("${}", i))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let activity_sql = format!(
+            "SELECT a.block_height, a.tx_hash_hex, b.timestamp
+             FROM address_activity a
+             LEFT JOIN archived_blocks b
+               ON b.chain_id = a.chain_id AND b.height = a.block_height
+             WHERE a.chain_id = $1 AND a.address IN ({})
+             ORDER BY a.block_height DESC, a.last_seen_at DESC LIMIT 1",
+            placeholders
+        );
+        let mut query =
+            sqlx::query_as::<_, (i64, String, Option<i64>)>(&activity_sql).bind(chain_id);
+        for key in address_keys {
+            query = query.bind(key);
+        }
+        if let Some((h, tx, ts)) = query
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?
+        {
+            return Ok(Some(LastSeen {
+                block_height: h as u64,
+                tx_hash: tx,
+                timestamp: ts.map(|t| t as u64),
+            }));
+        }
+
+        let tx_sql = format!(
+            "SELECT t.block_height, t.tx_hash_hex, b.timestamp
+             FROM indexed_txns t
+             LEFT JOIN archived_blocks b
+               ON b.chain_id = t.chain_id AND b.height = t.block_height
+             WHERE t.chain_id = $1 AND (t.sender_hex IN ({0}) OR t.recipient_hex IN ({0}))
+             ORDER BY t.block_height DESC LIMIT 1",
+            placeholders
+        );
+        let mut query = sqlx::query_as::<_, (i64, String, Option<i64>)>(&tx_sql).bind(chain_id);
+        for key in address_keys {
+            query = query.bind(key);
+        }
+        Ok(query
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?
+            .map(|(h, tx, ts)| LastSeen {
+                block_height: h as u64,
+                tx_hash: tx,
+                timestamp: ts.map(|t| t as u64),
+            }))
+    }
+
+    /// Unspent outputs credited to an address (by raw string key).
+    pub async fn get_address_utxos(
+        &self,
+        chain_id: &str,
+        address: &str,
+    ) -> Result<Vec<(String, u32, u64, u64)>> {
+        let rows: Vec<(String, i32, i64, i64)> = sqlx::query_as(
+            "SELECT tx_hash_hex, vout_index, amount, block_height FROM utxos
+             WHERE chain_id = $1 AND address = $2 AND spent_block_height IS NULL
+             ORDER BY block_height DESC",
         )
         .bind(chain_id)
         .bind(address)
-        .fetch_optional(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
-        Ok(row.map(|(h, tx)| (h as u64, tx)))
+        Ok(rows
+            .into_iter()
+            .map(|(tx, vout, amount, h)| (tx, vout as u32, amount as u64, h as u64))
+            .collect())
     }
 
     pub async fn set_dormant(
@@ -1373,7 +1498,10 @@ impl PostgresIndex {
         Ok(())
     }
 
-    pub async fn get_unsubmitted_transfer_claims(&self, chain_id: &str) -> Result<Vec<serde_json::Value>> {
+    pub async fn get_unsubmitted_transfer_claims(
+        &self,
+        chain_id: &str,
+    ) -> Result<Vec<serde_json::Value>> {
         let rows: Vec<(String, String, String, String, String, i64, i64, String, Option<String>)> = sqlx::query_as(
             "SELECT source_address, destination_address, tx_hash, amount, transfer_type, block_height, detected_at, chain_id, evm_wallet
              FROM transfer_claims WHERE chain_id = $1 AND claim_submitted = false ORDER BY detected_at ASC",
@@ -1383,40 +1511,40 @@ impl PostgresIndex {
         .await
         .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
 
-        Ok(rows.into_iter().map(|(src, dst, tx, amt, tt, bh, det, cid, evm)| {
-            serde_json::json!({
-                "source_address": src,
-                "destination_address": dst,
-                "tx_hash": tx,
-                "amount": amt,
-                "transfer_type": tt,
-                "block_height": bh,
-                "detected_at": det,
-                "chain_id": cid,
-                "evm_wallet": evm,
+        Ok(rows
+            .into_iter()
+            .map(|(src, dst, tx, amt, tt, bh, det, cid, evm)| {
+                serde_json::json!({
+                    "source_address": src,
+                    "destination_address": dst,
+                    "tx_hash": tx,
+                    "amount": amt,
+                    "transfer_type": tt,
+                    "block_height": bh,
+                    "detected_at": det,
+                    "chain_id": cid,
+                    "evm_wallet": evm,
+                })
             })
-        }).collect())
+            .collect())
     }
 
     pub async fn mark_transfer_claim_submitted(&self, tx_hash: &str) -> Result<()> {
-        sqlx::query(
-            "UPDATE transfer_claims SET claim_submitted = true WHERE tx_hash = $1",
-        )
-        .bind(tx_hash)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        sqlx::query("UPDATE transfer_claims SET claim_submitted = true WHERE tx_hash = $1")
+            .bind(tx_hash)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
         Ok(())
     }
 
     pub async fn transfer_claim_exists(&self, tx_hash: &str) -> Result<bool> {
-        let row: Option<(String,)> = sqlx::query_as(
-            "SELECT tx_hash FROM transfer_claims WHERE tx_hash = $1",
-        )
-        .bind(tx_hash)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT tx_hash FROM transfer_claims WHERE tx_hash = $1")
+                .bind(tx_hash)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
         Ok(row.is_some())
     }
 }

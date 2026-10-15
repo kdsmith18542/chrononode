@@ -141,6 +141,15 @@ fn default_hash_algorithm() -> String {
     "sha256".to_string()
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ZkvmConfig {
+    pub sp1_elf_path: Option<String>,
+    #[serde(default)]
+    pub use_mock_verifier: bool,
+    #[serde(default)]
+    pub docker_mode: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoreConfig {
     #[serde(default = "default_checkpoint_size")]
@@ -157,6 +166,8 @@ pub struct CoreConfig {
     pub dormancy: DormancyConfig,
     #[serde(default)]
     pub attestation: AttestationConfig,
+    #[serde(default)]
+    pub zkvm: ZkvmConfig,
 }
 
 impl Default for CoreConfig {
@@ -169,6 +180,7 @@ impl Default for CoreConfig {
             compression: true,
             dormancy: DormancyConfig::default(),
             attestation: AttestationConfig::default(),
+            zkvm: ZkvmConfig::default(),
         }
     }
 }

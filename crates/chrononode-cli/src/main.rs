@@ -1,10 +1,10 @@
 use chrononode_adapter_sdk::registry;
-use chrononode_cli::api::http::{build_router, ApiState, RateLimiter};
+use chrononode_cli::api::http::{build_router, preload_artifact_registry, ApiState, RateLimiter};
 use chrononode_cli::archive::pipeline::ArchivePipeline;
 use chrononode_cli::attestation::BaalsSubmitter;
 use chrononode_cli::cli::{
-    CheckpointAction, Cli, Commands, ConfigAction, DormancyAction, QueryAction, WatchAction,
-    AddrEvidenceAction,
+    AddrEvidenceAction, CheckpointAction, Cli, Commands, ConfigAction, DormancyAction, QueryAction,
+    WatchAction,
 };
 use chrononode_cli::index::{configured_index_kind, open_index, IndexKind};
 use chrononode_cli::metrics::ApiMetrics;
@@ -134,13 +134,21 @@ async fn main() -> anyhow::Result<()> {
             AddrEvidenceAction::Summary { chain, address } => {
                 cmd_ev_summary(&chain, &address).await?
             }
-            AddrEvidenceAction::Txs { chain, address, limit } => {
-                cmd_ev_txs(&chain, &address, limit).await?
-            }
+            AddrEvidenceAction::Txs {
+                chain,
+                address,
+                limit,
+            } => cmd_ev_txs(&chain, &address, limit).await?,
             AddrEvidenceAction::Activity { chain, address } => {
                 cmd_ev_activity(&chain, &address).await?
             }
-            AddrEvidenceAction::Transfer { chain, txid, expected_to, api_url, api_token } => {
+            AddrEvidenceAction::Transfer {
+                chain,
+                txid,
+                expected_to,
+                api_url,
+                api_token,
+            } => {
                 cmd_ev_transfer(&chain, &txid, &expected_to, &api_url, api_token.as_deref()).await?
             }
         },
@@ -157,6 +165,7 @@ fn init_adapters() {
     chrononode_adapter_bitcoin_light::init();
     chrononode_adapter_doge::init();
     chrononode_adapter_ethereum::init();
+    chrononode_adapter_luckylode::init();
 }
 
 async fn cmd_init() -> anyhow::Result<()> {
@@ -336,8 +345,9 @@ fn start_config_watcher(chain: &str, pipeline: Arc<ArchivePipeline>) {
                     "Config change detected via PollWatcher, reloading adapter for chain {}...",
                     chain
                 );
-                let adapter_config = load_adapter_config(&chain);
-                match registry::create(&chain, adapter_config) {
+                let adapter_name = resolve_adapter_name(&chain);
+                let adapter_config = load_adapter_config(&adapter_name);
+                match registry::create(&adapter_name, adapter_config) {
                     Ok(new_adapter) => {
                         let mut lock = pipeline.adapter.write().await;
                         *lock = new_adapter;
@@ -360,8 +370,9 @@ fn start_config_watcher(chain: &str, pipeline: Arc<ArchivePipeline>) {
                     "Config change detected via RecommendedWatcher, reloading adapter for chain {}...",
                     chain
                 );
-                let adapter_config = load_adapter_config(&chain);
-                match registry::create(&chain, adapter_config) {
+                let adapter_name = resolve_adapter_name(&chain);
+                let adapter_config = load_adapter_config(&adapter_name);
+                match registry::create(&adapter_name, adapter_config) {
                     Ok(new_adapter) => {
                         let mut lock = pipeline.adapter.write().await;
                         *lock = new_adapter;
@@ -521,11 +532,11 @@ async fn ingest_follow_loop(
                     *consecutive_failures += 1;
                     chrononode_cli::metrics::record_ingest_error(chain);
                     tracing::warn!(
-                        "Failed to archive block {}: {}. Skipping (will retry via repair).",
+                        "Failed to archive block {}: {}. Will retry on next cycle.",
                         h,
                         e
                     );
-                    break;
+                    return Ok(h);
                 }
             }
         }
@@ -689,7 +700,10 @@ async fn cmd_prove_zkvm(
             chrononode_core::zkvm::generate_sp1_proof(&[], &input, true)
                 .map_err(|e| anyhow::anyhow!("Failed to generate SP1 proof: {}", e))?
         } else {
-            let elf_path = std::env::var("CHRONONODE_SP1_ELF").unwrap_or_else(|_| {
+            // Resolution: env override → [zkvm] config → dev fallbacks.
+            let elf_path = std::env::var("CHRONONODE_SP1_ELF").ok().or_else(|| {
+                load_config().zkvm.sp1_elf_path.clone()
+            }).unwrap_or_else(|| {
                 let relative = "crates/chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program";
                 if std::path::Path::new(relative).exists() {
                     relative.to_string()
@@ -1017,15 +1031,12 @@ async fn cmd_dormancy_scan(chain: &str, current_height: Option<u64>) -> anyhow::
                 }
             }
             None => {
-                index.set_dormant(chain, addr, 0, threshold, height).await?;
-                dormant_count += 1;
-                if !is_currently_dormant {
-                    tracing::info!(
-                        "Address {} marked dormant (no activity ever recorded)",
-                        addr
-                    );
-                }
-                (!is_currently_dormant, 0)
+                tracing::debug!(
+                    "Address {} has no recorded activity yet; skipping dormancy classification",
+                    addr
+                );
+                active_count += 1;
+                (false, 0)
             }
         };
 
@@ -1222,6 +1233,13 @@ async fn cmd_serve(
     chrononode_cli::metrics::install_prometheus_recorder();
     let pipeline = build_pipeline(chain, index_backend).await?;
     let resolved_api_key = api_key.or_else(|| std::env::var("CHRONONODE_API_KEY").ok());
+    if resolved_api_key.is_none() {
+        tracing::warn!(
+            "CHRONONODE_API_KEY is not set; mutating API endpoints will return 503 until configured"
+        );
+    }
+    let artifact_registry_path = dirs_data_dir().join("artifact_pointers.json");
+    preload_artifact_registry(&artifact_registry_path);
     let keypair = chrononode_core::OperatorKeypair::from_env().or_else(|| {
         let key_path = dirs_data_dir().join("operator_key");
         chrononode_core::OperatorKeypair::from_file(&key_path).ok()
@@ -1233,6 +1251,7 @@ async fn cmd_serve(
         api_key: resolved_api_key,
         rate_limiter: RateLimiter::new(rate_limit.max(1)),
         operator_keypair: keypair,
+        artifact_registry_path: Some(artifact_registry_path),
     });
     let app = build_router(state);
     let addr = format!("0.0.0.0:{}", port);
@@ -1524,42 +1543,83 @@ impl EvAdapter {
         match chain.to_lowercase().as_str() {
             "bitcoin" | "btc" => {
                 let adapter = chrononode_adapter_bitcoin_light::BitcoinLightAdapter::new(api_url);
-                Ok(Self { inner: Box::new(adapter) })
+                Ok(Self {
+                    inner: Box::new(adapter),
+                })
             }
             "dogecoin" | "doge" => {
                 let adapter = chrononode_adapter_doge::DogeAdapter::new_with_options(
                     vec![api_url.to_string()],
                     api_token.map(|s| s.to_string()),
                 );
-                Ok(Self { inner: Box::new(adapter) })
+                Ok(Self {
+                    inner: Box::new(adapter),
+                })
             }
-            other => anyhow::bail!("unsupported chain for address evidence: {} (use bitcoin or dogecoin)", other),
+            other => anyhow::bail!(
+                "unsupported chain for address evidence: {} (use bitcoin or dogecoin)",
+                other
+            ),
+        }
+    }
+
+    /// Archive-backed evidence for chains without a provider API
+    /// (luckylode, baals) — served from the local index.
+    fn archive(chain: &str, index: Arc<dyn chrononode_cli::index::IndexBackend>) -> Self {
+        Self {
+            inner: Box::new(
+                chrononode_cli::archive_evidence::ArchiveAddressEvidence::new(chain, index),
+            ),
+        }
+    }
+}
+
+/// Provider-backed for bitcoin/dogecoin; archive-backed for everything
+/// else that ChronoNode indexes (luckylode, baals).
+async fn ev_adapter_for(chain: &str) -> anyhow::Result<EvAdapter> {
+    match chain.to_lowercase().as_str() {
+        "bitcoin" | "btc" | "dogecoin" | "doge" => {
+            let api_url = ev_default_api(chain);
+            EvAdapter::for_chain(chain, &api_url, None)
+        }
+        _ => {
+            let db_path = data_dir_for(chain).join("index.db");
+            let postgres_url = std::env::var("CHRONONODE_POSTGRES_URL")
+                .unwrap_or_else(|_| "postgres://localhost/chrononode".to_string());
+            let index = open_index(configured_index_kind(), &db_path, &postgres_url).await?;
+            Ok(EvAdapter::archive(chain, Arc::from(index)))
         }
     }
 }
 
 async fn cmd_ev_summary(chain: &str, address: &str) -> anyhow::Result<()> {
-    let api_url = ev_default_api(chain);
-    let adapter = EvAdapter::for_chain(chain, &api_url, None)?;
-    let summary = adapter.inner.get_address_summary(address).await
+    let adapter = ev_adapter_for(chain).await?;
+    let summary = adapter
+        .inner
+        .get_address_summary(address)
+        .await
         .map_err(|e| anyhow::anyhow!("{}", e))?;
     println!("{}", serde_json::to_string_pretty(&summary)?);
     Ok(())
 }
 
 async fn cmd_ev_txs(chain: &str, address: &str, limit: usize) -> anyhow::Result<()> {
-    let api_url = ev_default_api(chain);
-    let adapter = EvAdapter::for_chain(chain, &api_url, None)?;
-    let txs = adapter.inner.get_address_txs(address, limit).await
+    let adapter = ev_adapter_for(chain).await?;
+    let txs = adapter
+        .inner
+        .get_address_txs(address, limit)
+        .await
         .map_err(|e| anyhow::anyhow!("{}", e))?;
     println!("{}", serde_json::to_string_pretty(&txs)?);
     Ok(())
 }
 
 async fn cmd_ev_activity(chain: &str, address: &str) -> anyhow::Result<()> {
-    let api_url = ev_default_api(chain);
-    let adapter = EvAdapter::for_chain(chain, &api_url, None)?;
-    let activity = adapter.inner.get_last_activity(address).await
+    let adapter = ev_adapter_for(chain).await?;
+    let activity = adapter
+        .inner
+        .get_last_activity(address)
+        .await
         .map_err(|e| anyhow::anyhow!("{}", e))?;
     println!("{}", serde_json::to_string_pretty(&activity)?);
     Ok(())
@@ -1572,8 +1632,14 @@ async fn cmd_ev_transfer(
     api_url: &str,
     api_token: Option<&str>,
 ) -> anyhow::Result<()> {
-    let adapter = EvAdapter::for_chain(chain, api_url, api_token)?;
-    let evidence = adapter.inner.verify_transfer_tx(txid, expected_to).await
+    let adapter = match chain.to_lowercase().as_str() {
+        "bitcoin" | "btc" | "dogecoin" | "doge" => EvAdapter::for_chain(chain, api_url, api_token)?,
+        _ => ev_adapter_for(chain).await?,
+    };
+    let evidence = adapter
+        .inner
+        .verify_transfer_tx(txid, expected_to)
+        .await
         .map_err(|e| anyhow::anyhow!("{}", e))?;
     println!("{}", serde_json::to_string_pretty(&evidence)?);
     Ok(())

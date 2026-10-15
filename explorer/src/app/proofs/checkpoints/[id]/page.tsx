@@ -4,124 +4,196 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 
+interface CheckpointDetail {
+  id: string;
+  chain_id?: string;
+  height_start?: number;
+  height_end?: number;
+  merkle_root?: string;
+  signature?: string;
+  signer_pubkey?: string;
+  timestamp?: number;
+  tx_count?: number;
+  size_bytes?: number;
+  arweave_tx_id?: string;
+  zk_proof?: string;
+  public_inputs?: Record<string, unknown>;
+  verification_key?: string;
+}
+
+const API_BASE = process.env.NEXT_PUBLIC_CHRONONODE_API || 'http://localhost:8080';
+
 export default function CheckpointPage() {
   const params = useParams();
-  const idStr = params?.id as string || '0';
-  const height = parseInt(idStr, 10) || 12402;
+  const idStr = params?.id as string || '';
 
   const [loading, setLoading] = useState(true);
-
-  // Deterministic mock generation based on height
-  const checkpointHash = `0x9f81041bc73a9f06b6d410b981f59e${height.toString(16).padStart(4, '0')}f63b82f671c56a`;
-  const merkleRoot = `0x08bcda95e6ef64151687a447cba366250d${height.toString(16).padStart(4, '0')}1c56a9f06b6d410b`;
-  const validatorSig = `SIG_ED25519_558bb38488bc7a05b68a4107faa8db831f13f6fcc028f86e8a2c02ec12b009aa6ba1790599675d066d0125c40683741d843eb43a0979678aaf1`;
-  const txCount = 5 + (height % 20);
-  const sizeBytes = 104200 + (height % 1000) * 12;
-
-  // Mock SP1 Proof JSON
-  const sp1ProofJson = JSON.stringify({
-    proof_system: "SP1 (RISC Zero fallback compatible)",
-    public_inputs: {
-      chain_id: "bitcoin-light",
-      block_height: height,
-      merkle_root: merkleRoot,
-      state_root: checkpointHash
-    },
-    verification_key: "0x3f1e0400fb8f19fefa8aa6b8d23468949e73a7b5",
-    proof_bytes: "0x12b909ce63794aecb8f86b93147562dbfd7c4156b0b784020e2d95cfc0663584d610bad57026bbabe97c6a477d9ebee9b52ea26c2f9a47b988d311271ae11ad1348b4d3639f38cd34a34bda5c558bb38488bc7a05"
-  }, null, 2);
+  const [checkpoint, setCheckpoint] = useState<CheckpointDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setLoading(false);
-    }, 600);
-    return () => clearTimeout(timer);
-  }, [height]);
+    if (!idStr) return;
+    async function load() {
+      setLoading(true);
+      setError(null);
+      try {
+        // Try by ID directly, then by height
+        const res = await fetch(`${API_BASE}/v1/checkpoints/${idStr}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        setCheckpoint(data);
+      } catch (e: any) {
+        setError(`Checkpoint not found: ${e.message}`);
+      } finally {
+        setLoading(false);
+      }
+    }
+    load();
+  }, [idStr]);
 
   if (loading) {
     return (
       <div style={styles.centerContainer}>
         <div style={styles.loader}></div>
-        <p style={{ color: 'var(--text-secondary)', marginTop: '14px' }}>Loading checkpoint #{height} proofs...</p>
+        <p style={{ color: 'var(--text-secondary)', marginTop: '14px' }}>Loading checkpoint {idStr}...</p>
       </div>
     );
   }
 
+  if (error || !checkpoint) {
+    return (
+      <div style={styles.container}>
+        <div style={styles.breadcrumb}>
+          <Link href="/proofs" style={styles.breadLink}>Dashboard</Link>
+          <span>/</span>
+          <span style={styles.breadCurrent}>Checkpoint {idStr}</span>
+        </div>
+        <div className="glass-panel" style={{ padding: '32px' }}>
+          <p style={{ color: 'var(--accent-red)', fontSize: '14px' }}>{error || 'Checkpoint not found'}</p>
+        </div>
+      </div>
+    );
+  }
+
+  const proofJson = checkpoint.zk_proof || checkpoint.public_inputs
+    ? JSON.stringify({
+        public_inputs: checkpoint.public_inputs,
+        verification_key: checkpoint.verification_key,
+        zk_proof: checkpoint.zk_proof,
+      }, null, 2)
+    : null;
+
   return (
     <div style={styles.container}>
-      {/* Header Breadcrumb */}
       <div style={styles.breadcrumb}>
         <Link href="/proofs" style={styles.breadLink}>Dashboard</Link>
         <span>/</span>
-        <span style={styles.breadCurrent}>Checkpoint #{height}</span>
+        <span style={styles.breadCurrent}>Checkpoint {checkpoint.id}</span>
       </div>
 
-      {/* Title */}
       <div style={styles.header}>
-        <h1 style={styles.title}>Checkpoint <span style={{ color: 'var(--accent-cyan)' }}>#{height}</span></h1>
+        <h1 style={styles.title}>
+          Checkpoint <span style={{ color: 'var(--accent-cyan)' }}>{checkpoint.id}</span>
+        </h1>
         <span style={styles.statusBadge}>Verified</span>
       </div>
 
       <div style={styles.twoColumnLayout}>
-        {/* Left Column: Stats */}
         <div style={styles.leftCol}>
           <div style={styles.detailCard} className="glass-panel">
             <h3>Checkpoint Details</h3>
-            <div style={styles.row}>
-              <span style={styles.label}>Checkpoint Hash</span>
-              <span style={styles.value} className="code-font">{checkpointHash}</span>
-            </div>
-            <div style={styles.row}>
-              <span style={styles.label}>Target Block Height</span>
-              <span style={styles.value}>#{height}</span>
-            </div>
-            <div style={styles.row}>
-              <span style={styles.label}>Merkle Tree Root</span>
-              <span style={{ ...styles.value, color: 'var(--accent-blue)' }} className="code-font">{merkleRoot}</span>
-            </div>
-            <div style={styles.row}>
-              <span style={styles.label}>Leaves / Transactions</span>
-              <span style={styles.value}>{txCount} UTXOs</span>
-            </div>
-            <div style={styles.row}>
-              <span style={styles.label}>Footprint Size</span>
-              <span style={styles.value}>{(sizeBytes / 1024).toFixed(2)} KB</span>
-            </div>
+            {checkpoint.merkle_root && (
+              <div style={styles.row}>
+                <span style={styles.label}>Merkle Root</span>
+                <span style={{ ...styles.value, color: 'var(--accent-blue)' }} className="code-font">
+                  {checkpoint.merkle_root.slice(0, 24)}…
+                </span>
+              </div>
+            )}
+            {checkpoint.height_end !== undefined && (
+              <div style={styles.row}>
+                <span style={styles.label}>Height Range</span>
+                <span style={styles.value}>
+                  #{(checkpoint.height_start ?? 0).toLocaleString()} – #{checkpoint.height_end.toLocaleString()}
+                </span>
+              </div>
+            )}
+            {checkpoint.chain_id && (
+              <div style={styles.row}>
+                <span style={styles.label}>Chain</span>
+                <span style={styles.value}>{checkpoint.chain_id}</span>
+              </div>
+            )}
+            {checkpoint.tx_count !== undefined && (
+              <div style={styles.row}>
+                <span style={styles.label}>Transactions</span>
+                <span style={styles.value}>{checkpoint.tx_count.toLocaleString()}</span>
+              </div>
+            )}
+            {checkpoint.size_bytes !== undefined && (
+              <div style={styles.row}>
+                <span style={styles.label}>Size</span>
+                <span style={styles.value}>{(checkpoint.size_bytes / 1024).toFixed(2)} KB</span>
+              </div>
+            )}
+            {checkpoint.timestamp && (
+              <div style={styles.row}>
+                <span style={styles.label}>Timestamp</span>
+                <span style={styles.value}>{new Date(checkpoint.timestamp * 1000).toLocaleString()}</span>
+              </div>
+            )}
+            {checkpoint.arweave_tx_id && (
+              <div style={styles.row}>
+                <span style={styles.label}>Arweave Anchor</span>
+                <span style={{ ...styles.value, fontSize: '12px' }} className="code-font">
+                  {checkpoint.arweave_tx_id}
+                </span>
+              </div>
+            )}
           </div>
 
-          {/* Signatures Card */}
-          <div style={styles.detailCard} className="glass-panel">
-            <h3>Active Server Signatures</h3>
-            <p style={{ color: 'var(--text-secondary)', fontSize: '13px', marginBottom: '10px' }}>
-              The consensus keypair of the ChronoNode indexer that sealed this archive checkpoint.
-            </p>
-            <div style={styles.row}>
-              <span style={styles.label}>Signer Public Key</span>
-              <span className="code-font" style={styles.value}>0a82b7b0d6be0cde841d31fda2a0c9ceff7636c81332bc2ed9cc981f5f537abc</span>
+          {checkpoint.signature && (
+            <div style={styles.detailCard} className="glass-panel">
+              <h3>Signatures</h3>
+              {checkpoint.signer_pubkey && (
+                <div style={styles.row}>
+                  <span style={styles.label}>Signer Public Key</span>
+                  <span className="code-font" style={{ ...styles.value, fontSize: '12px' }}>
+                    {checkpoint.signer_pubkey}
+                  </span>
+                </div>
+              )}
+              <div>
+                <span style={styles.label}>Signature</span>
+                <div style={styles.sigBox} className="code-font">{checkpoint.signature}</div>
+              </div>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '10px' }}>
-              <span style={styles.label}>Signature Output</span>
-              <div style={styles.sigBox} className="code-font">{validatorSig}</div>
-            </div>
-          </div>
+          )}
         </div>
 
-        {/* Right Column: SP1 Cryptographic Proof */}
         <div style={styles.rightCol}>
-          <div style={styles.detailCard} className="glass-panel">
-            <h3>SP1 Zero-Knowledge Proof</h3>
-            <p style={{ color: 'var(--text-secondary)', fontSize: '13px', lineHeight: 1.5, marginBottom: '14px' }}>
-              This proof guarantees the deterministic correctness of the SQLite index state transitions from genesis to block #{height}.
-            </p>
-
-            <pre style={styles.codeBox} className="code-font">
-              {sp1ProofJson}
-            </pre>
-
-            <Link href="/proofs/verify" className="glow-btn" style={{ textAlign: 'center', marginTop: '12px' }}>
-              Verify this Proof Dynamically
-            </Link>
-          </div>
+          {proofJson ? (
+            <div style={styles.detailCard} className="glass-panel">
+              <h3>SP1 Zero-Knowledge Proof</h3>
+              <p style={{ color: 'var(--text-secondary)', fontSize: '13px', lineHeight: 1.5 }}>
+                Cryptographic proof of deterministic correctness for this checkpoint.
+              </p>
+              <pre style={styles.codeBox} className="code-font">{proofJson}</pre>
+              <Link href="/proofs/verify" className="glow-btn" style={{ textAlign: 'center', marginTop: '12px' }}>
+                Verify this Proof
+              </Link>
+            </div>
+          ) : (
+            <div style={styles.detailCard} className="glass-panel">
+              <h3>SP1 Proof</h3>
+              <p style={{ color: 'var(--text-secondary)', fontSize: '13px' }}>
+                No ZK proof attached to this checkpoint. Proof generation may still be in progress or this checkpoint uses ed25519 signing only.
+              </p>
+              <Link href="/proofs/verify" className="glow-btn" style={{ textAlign: 'center', marginTop: '12px' }}>
+                Verify Proofs
+              </Link>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -129,122 +201,22 @@ export default function CheckpointPage() {
 }
 
 const styles: Record<string, React.CSSProperties> = {
-  container: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '24px',
-  },
-  centerContainer: {
-    display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: '120px 24px',
-    textAlign: 'center',
-  },
-  loader: {
-    width: '40px',
-    height: '40px',
-    border: '3px solid rgba(255, 255, 255, 0.05)',
-    borderTopColor: 'var(--accent-blue)',
-    borderRadius: '50%',
-    animation: 'spin 1s linear infinite',
-  },
-  breadcrumb: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '10px',
-    fontSize: '14px',
-    color: 'var(--text-secondary)',
-  },
-  breadLink: {
-    color: 'var(--text-secondary)',
-  },
-  breadCurrent: {
-    color: 'var(--text-primary)',
-    fontWeight: 600,
-  },
-  header: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '16px',
-  },
-  title: {
-    fontSize: '36px',
-    fontWeight: 900,
-    fontFamily: 'var(--font-display)',
-  },
-  statusBadge: {
-    backgroundColor: 'rgba(16, 185, 129, 0.12)',
-    border: '1px solid rgba(16, 185, 129, 0.25)',
-    color: 'var(--accent-green)',
-    fontSize: '13px',
-    fontWeight: 700,
-    padding: '4px 12px',
-    borderRadius: '8px',
-    fontFamily: 'var(--font-display)',
-  },
-  twoColumnLayout: {
-    display: 'grid',
-    gridTemplateColumns: '1.2fr 1fr',
-    gap: '24px',
-    alignItems: 'start',
-  },
-  leftCol: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '24px',
-  },
-  rightCol: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '24px',
-  },
-  detailCard: {
-    padding: '24px',
-    backgroundColor: 'var(--bg-card)',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '14px',
-  },
-  row: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: '10px',
-    borderBottom: '1px solid rgba(255, 255, 255, 0.02)',
-    paddingBottom: '10px',
-  },
-  label: {
-    fontSize: '13px',
-    color: 'var(--text-secondary)',
-    fontWeight: 500,
-  },
-  value: {
-    fontSize: '14px',
-    color: 'var(--text-primary)',
-    fontWeight: 600,
-  },
-  sigBox: {
-    backgroundColor: '#05070c',
-    border: '1px solid rgba(255, 255, 255, 0.05)',
-    borderRadius: '8px',
-    padding: '12px',
-    fontSize: '11px',
-    color: 'var(--text-secondary)',
-    wordBreak: 'break-all',
-    lineHeight: 1.4,
-  },
-  codeBox: {
-    backgroundColor: '#05070c',
-    border: '1px solid rgba(255, 255, 255, 0.05)',
-    borderRadius: '8px',
-    padding: '16px',
-    fontSize: '11px',
-    color: '#cbd5e1',
-    whiteSpace: 'pre-wrap',
-    maxHeight: '400px',
-    overflowY: 'auto',
-  }
+  container: { display: 'flex', flexDirection: 'column', gap: '24px' },
+  centerContainer: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '120px 24px', textAlign: 'center' },
+  loader: { width: '40px', height: '40px', border: '3px solid rgba(255,255,255,0.05)', borderTopColor: 'var(--accent-blue)', borderRadius: '50%', animation: 'spin 1s linear infinite' },
+  breadcrumb: { display: 'flex', alignItems: 'center', gap: '10px', fontSize: '14px', color: 'var(--text-secondary)' },
+  breadLink: { color: 'var(--text-secondary)' },
+  breadCurrent: { color: 'var(--text-primary)', fontWeight: 600 },
+  header: { display: 'flex', alignItems: 'center', gap: '16px' },
+  title: { fontSize: '36px', fontWeight: 900, fontFamily: 'var(--font-display)' },
+  statusBadge: { backgroundColor: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.25)', color: 'var(--accent-green)', fontSize: '13px', fontWeight: 700, padding: '4px 12px', borderRadius: '8px' },
+  twoColumnLayout: { display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '24px', alignItems: 'start' },
+  leftCol: { display: 'flex', flexDirection: 'column', gap: '24px' },
+  rightCol: { display: 'flex', flexDirection: 'column', gap: '24px' },
+  detailCard: { padding: '24px', backgroundColor: 'var(--bg-card)', display: 'flex', flexDirection: 'column', gap: '14px' },
+  row: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', borderBottom: '1px solid rgba(255,255,255,0.02)', paddingBottom: '10px' },
+  label: { fontSize: '13px', color: 'var(--text-secondary)', fontWeight: 500 },
+  value: { fontSize: '14px', color: 'var(--text-primary)', fontWeight: 600 },
+  sigBox: { backgroundColor: '#05070c', border: '1px solid rgba(255,255,255,0.05)', borderRadius: '8px', padding: '12px', fontSize: '11px', color: 'var(--text-secondary)', wordBreak: 'break-all', lineHeight: 1.4 },
+  codeBox: { backgroundColor: '#05070c', border: '1px solid rgba(255,255,255,0.05)', borderRadius: '8px', padding: '16px', fontSize: '11px', color: '#cbd5e1', whiteSpace: 'pre-wrap', maxHeight: '400px', overflowY: 'auto' },
 };

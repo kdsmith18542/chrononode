@@ -118,10 +118,7 @@ pub trait AddressEvidenceAdapter: Send + Sync {
     async fn get_merkle_proof(&self, txid: &str) -> Result<TxMerkleProof>;
 
     /// Get the UTXO set for an address.
-    async fn get_utxos(
-        &self,
-        address: &str,
-    ) -> Result<Vec<UtxoEntry>>;
+    async fn get_utxos(&self, address: &str) -> Result<Vec<UtxoEntry>>;
 }
 
 /// A UTXO entry from address UTXO endpoint.

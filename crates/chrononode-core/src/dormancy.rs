@@ -91,4 +91,10 @@ impl DormancyProof {
         let msg = self.message_to_sign();
         crate::signing::verify_signature(&pubkey_arr, &sig_arr, &msg)
     }
+
+    /// Returns true when the dormancy window satisfies the configured threshold.
+    pub fn meets_dormancy_threshold(&self) -> bool {
+        self.current_block >= self.dormant_since_block
+            && self.current_block.saturating_sub(self.dormant_since_block) >= self.threshold_blocks
+    }
 }

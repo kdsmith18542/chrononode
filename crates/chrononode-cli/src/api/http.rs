@@ -27,7 +27,10 @@ pub struct ApiState {
     pub api_key: Option<String>,
     pub rate_limiter: RateLimiter,
     pub operator_keypair: Option<chrononode_core::OperatorKeypair>,
+    pub artifact_registry_path: Option<std::path::PathBuf>,
 }
+
+const MAX_CHECKPOINT_RANGE: u64 = 1000;
 
 #[derive(Clone)]
 pub struct RateLimiter {
@@ -109,6 +112,60 @@ fn artifact_pointer_index() -> &'static tokio::sync::RwLock<HashMap<String, Stri
     ARTIFACT_POINTER_INDEX.get_or_init(|| tokio::sync::RwLock::new(HashMap::new()))
 }
 
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.bytes()
+        .zip(b.bytes())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+fn load_artifact_registry(path: &std::path::Path) -> HashMap<String, String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn persist_artifact_registry(
+    path: &std::path::Path,
+    content_hash: &str,
+    pointer: &str,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut registry = load_artifact_registry(path);
+    registry.insert(content_hash.to_string(), pointer.to_string());
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&registry).unwrap())?;
+    std::fs::rename(tmp, path)
+}
+
+pub fn preload_artifact_registry(path: &std::path::Path) {
+    let registry = load_artifact_registry(path);
+    if registry.is_empty() {
+        return;
+    }
+    let index = artifact_pointer_index();
+    if let Ok(mut lock) = index.try_write() {
+        lock.extend(registry);
+    }
+}
+
+fn is_allowed_evidence_api_url(chain_id: &str, api_url: &str) -> bool {
+    let default = default_ev_api(chain_id);
+    if api_url == default {
+        return true;
+    }
+    api_url.starts_with("http://127.0.0.1")
+        || api_url.starts_with("http://localhost")
+        || api_url.starts_with("https://127.0.0.1")
+        || api_url.starts_with("https://localhost")
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct HealthResponse {
     pub status: String,
@@ -146,6 +203,13 @@ pub struct VerifyRequest {
 #[derive(Serialize, ToSchema)]
 pub struct VerifyResponse {
     pub valid: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct VerifySp1Request {
+    pub proof_hex: String,
+    pub public_inputs_hex: String,
+    pub mock: Option<bool>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -324,6 +388,59 @@ async fn verify_proof_endpoint(
     Json(VerifyResponse { valid })
 }
 
+async fn verify_sp1_proof_endpoint(
+    State(state): State<Arc<ApiState>>,
+    Json(req): Json<VerifySp1Request>,
+) -> ApiResult<VerifyResponse> {
+    state.metrics.increment_requests();
+    let pipeline = state.pipeline.as_ref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "pipeline not initialized".to_string(),
+        )
+    })?;
+
+    let mock_requested = req.mock.unwrap_or(false);
+    let mock = mock_requested && pipeline.config.zkvm.use_mock_verifier;
+    if mock && state.api_key.is_none() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "mock SP1 verification requires API authentication".to_string(),
+        ));
+    }
+    let valid = if mock {
+        chrononode_core::zkvm::verify_sp1_proof(&[], &req.proof_hex, &req.public_inputs_hex, true)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    } else if mock_requested {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "mock SP1 verification is disabled in server config".to_string(),
+        ));
+    } else {
+        let elf_path = pipeline.config.zkvm.sp1_elf_path.clone().unwrap_or_else(|| {
+            std::env::var("CHRONONODE_SP1_ELF").unwrap_or_else(|_| {
+                let relative = "crates/chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program";
+                if std::path::Path::new(relative).exists() {
+                    relative.to_string()
+                } else {
+                    "../chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program".to_string()
+                }
+            })
+        });
+        let elf = std::fs::read(&elf_path).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to read SP1 ELF from {}: {}", elf_path, e),
+            )
+        })?;
+        chrononode_core::zkvm::verify_sp1_proof(&elf, &req.proof_hex, &req.public_inputs_hex, false)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+
+    state.metrics.increment_proofs_verified(valid);
+    Ok(Json(VerifyResponse { valid }))
+}
+
 fn parse_content_hash(content_hash: &str) -> Option<&str> {
     let hash_hex = content_hash.strip_prefix("sha256:")?;
     if hash_hex.len() == 64 && hash_hex.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -409,6 +526,11 @@ async fn submit_artifact(
         .write()
         .await
         .insert(content_hash.clone(), pointer_str.clone());
+    if let Some(path) = &state.artifact_registry_path {
+        if let Err(e) = persist_artifact_registry(path, &content_hash, &pointer_str) {
+            tracing::warn!("Failed to persist artifact registry: {}", e);
+        }
+    }
 
     Ok(Json(ArtifactSubmitResponse {
         storage_pointer: pointer_str,
@@ -626,19 +748,19 @@ async fn get_checkpoint_anchor(
     }))
 }
 
-async fn auth_middleware(
+async fn require_auth_middleware(
     State(state): State<Arc<ApiState>>,
     req: axum::extract::Request,
     next: middleware::Next,
 ) -> Result<axum::response::Response, StatusCode> {
-    if let Some(ref expected) = state.api_key {
-        let header = req.headers().get("X-API-Key").and_then(|v| v.to_str().ok());
-        match header {
-            Some(key) if key == expected => {}
-            _ => return Err(StatusCode::UNAUTHORIZED),
-        }
+    let Some(expected) = state.api_key.as_ref() else {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let header = req.headers().get("X-API-Key").and_then(|v| v.to_str().ok());
+    match header {
+        Some(key) if constant_time_eq(key, expected) => Ok(next.run(req).await),
+        _ => Err(StatusCode::UNAUTHORIZED),
     }
-    Ok(next.run(req).await)
 }
 
 async fn rate_limit_middleware(
@@ -888,13 +1010,36 @@ async fn get_dormancy_proof(
         .latest_height()
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let threshold_blocks = dormant.1;
+    let dormant_since_block = dormant.0;
+    if current_block < dormant_since_block {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "current block {} is before dormant since block {}",
+                current_block, dormant_since_block
+            ),
+        ));
+    }
+    let dormant_window = current_block - dormant_since_block;
+    if dormant_window < threshold_blocks {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "dormancy window ({} blocks) does not satisfy threshold ({} blocks)",
+                dormant_window, threshold_blocks
+            ),
+        ));
+    }
+
     let mut proof = chrononode_core::DormancyProof {
         version: "chrononode:dormancy:v1".to_string(),
         chain_id: chain_id.clone(),
         address: address.clone(),
-        dormant_since_block: dormant.0,
+        dormant_since_block,
         current_block,
-        threshold_blocks: dormant.1,
+        threshold_blocks,
         signer_pubkey: None,
         signature: None,
         evm_wallet: query.evm_wallet,
@@ -1018,19 +1163,21 @@ async fn get_sp1_proof(
             blocks,
         };
 
-        let mock = query.mock.unwrap_or(false);
+        let mock = query.mock.unwrap_or(pipeline.config.zkvm.use_mock_verifier);
 
         let (zk_proof, public_inputs) = if mock {
             chrononode_core::zkvm::generate_sp1_proof(&[], &input, true)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         } else {
-            let elf_path = std::env::var("CHRONONODE_SP1_ELF").unwrap_or_else(|_| {
-                let relative = "crates/chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program";
-                if std::path::Path::new(relative).exists() {
-                    relative.to_string()
-                } else {
-                    "../chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program".to_string()
-                }
+            let elf_path = pipeline.config.zkvm.sp1_elf_path.clone().unwrap_or_else(|| {
+                std::env::var("CHRONONODE_SP1_ELF").unwrap_or_else(|_| {
+                    let relative = "crates/chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program";
+                    if std::path::Path::new(relative).exists() {
+                        relative.to_string()
+                    } else {
+                        "../chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program".to_string()
+                    }
+                })
             });
             let elf = std::fs::read(&elf_path).map_err(|e| {
                 (
@@ -1184,8 +1331,8 @@ async fn submit_attestation(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let config = chrononode_core::CoreConfig::default();
-    let submitter = crate::attestation::BaalsSubmitter::new(&config);
+    let config = &pipeline.config;
+    let submitter = crate::attestation::BaalsSubmitter::new(config);
 
     if !submitter.is_configured() {
         return Err((
@@ -1238,26 +1385,41 @@ async fn get_address_evidence(
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     use chrononode_core::address_evidence::AddressEvidenceAdapter;
 
-    let api_url = params
-        .get("api_url")
-        .cloned()
-        .unwrap_or_else(|| default_ev_api(&chain_id));
-    let api_token = params.get("api_token").cloned();
-
     let adapter: Box<dyn AddressEvidenceAdapter> = match chain_id.to_lowercase().as_str() {
-        "bitcoin" | "btc" => Box::new(
-            chrononode_adapter_bitcoin_light::BitcoinLightAdapter::new(&api_url),
-        ),
-        "dogecoin" | "doge" => Box::new(
-            chrononode_adapter_doge::DogeAdapter::new_with_options(
-                vec![api_url],
-                api_token,
-            ),
-        ),
-        other => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                format!("Unsupported chain for address evidence: {}", other),
+        // Provider-backed for BTC/DOGE (allowlisted evidence APIs).
+        "bitcoin" | "btc" | "dogecoin" | "doge" => {
+            let api_url = params
+                .get("api_url")
+                .cloned()
+                .unwrap_or_else(|| default_ev_api(&chain_id));
+            if !is_allowed_evidence_api_url(&chain_id, &api_url) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "custom api_url is not allowed; omit api_url to use the default provider"
+                        .to_string(),
+                ));
+            }
+            let api_token = params.get("api_token").cloned();
+            match chain_id.to_lowercase().as_str() {
+                "bitcoin" | "btc" => Box::new(
+                    chrononode_adapter_bitcoin_light::BitcoinLightAdapter::new(&api_url),
+                ),
+                _ => Box::new(chrononode_adapter_doge::DogeAdapter::new_with_options(
+                    vec![api_url],
+                    api_token,
+                )),
+            }
+        }
+        // Archive-backed for chains ChronoNode indexes (luckylode, baals):
+        // served from the local index populated during ingest.
+        _ => {
+            let pipeline = state.pipeline.as_ref().ok_or((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "archive not configured".to_string(),
+            ))?;
+            Box::new(crate::archive_evidence::ArchiveAddressEvidence::new(
+                &chain_id,
+                Arc::clone(&pipeline.index),
             ))
         }
     };
@@ -1313,6 +1475,16 @@ async fn create_checkpoint(
             "`to` must be greater than or equal to `from`".to_string(),
         ));
     }
+    let range_size = req.to.saturating_sub(req.from).saturating_add(1);
+    if range_size > MAX_CHECKPOINT_RANGE {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "range too large; max {} blocks per checkpoint",
+                MAX_CHECKPOINT_RANGE
+            ),
+        ));
+    }
 
     let mut blocks_with_pointers = Vec::new();
     for h in req.from..=req.to {
@@ -1335,7 +1507,7 @@ async fn create_checkpoint(
         blocks_with_pointers.push((block, pointer));
     }
 
-    let cp_config = chrononode_core::CoreConfig::default();
+    let cp_config = pipeline.config.clone();
     let builder = crate::verification::checkpoint::CheckpointBuilder::new(cp_config);
     let result = builder
         .build_checkpoint(&blocks_with_pointers, &chain_id, req.from)
@@ -1409,7 +1581,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
     };
     let rpc_module = Arc::new(ChronoRpcServer::into_rpc(rpc_impl));
 
-    let mut router = Router::new()
+    let public_router = Router::new()
         .route("/health", get(health))
         .route("/v1/chains", get(list_chains))
         .route("/v1/chains/{chain_id}/blocks/{height}", get(get_block))
@@ -1427,10 +1599,8 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             "/v1/chains/{chain_id}/checkpoints/{height}/anchor",
             get(get_checkpoint_anchor),
         )
-        .route("/v1/chains/{chain_id}/checkpoints", post(create_checkpoint))
         .route("/v1/proofs/verify", post(verify_proof_endpoint))
         .route("/v1/proofs/{address}/sp1", get(get_sp1_proof))
-        .route("/v1/artifacts", post(submit_artifact))
         .route("/v1/artifacts/{content_hash}", get(get_artifact_metadata))
         .route(
             "/v1/artifacts/{content_hash}/bytes",
@@ -1456,11 +1626,6 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             "/v1/chains/{chain_id}/addresses/{address}/dormancy",
             get(get_dormancy_status),
         )
-        .route(
-            "/v1/chains/{chain_id}/addresses/{address}/dormancy/proof",
-            get(get_dormancy_proof),
-        )
-        .route("/v1/attestations/submit", post(submit_attestation))
         .route("/v1/attestations", get(list_attestations))
         .route(
             "/v1/chains/{chain_id}/addresses/{address}/evidence",
@@ -1477,14 +1642,27 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .layer(axum::Extension(rpc_module))
         .with_state(state.clone());
 
+    let protected_router = Router::new()
+        .route("/v1/chains/{chain_id}/checkpoints", post(create_checkpoint))
+        .route("/v1/proofs/verify/sp1", post(verify_sp1_proof_endpoint))
+        .route("/v1/artifacts", post(submit_artifact))
+        .route(
+            "/v1/chains/{chain_id}/addresses/{address}/dormancy/proof",
+            get(get_dormancy_proof),
+        )
+        .route("/v1/attestations/submit", post(submit_attestation))
+        .with_state(state.clone())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_auth_middleware,
+        ));
+
+    let mut router = public_router.merge(protected_router);
+
     router = router.layer(middleware::from_fn_with_state(
         state.clone(),
         rate_limit_middleware,
     ));
-
-    if state.api_key.is_some() {
-        router = router.layer(middleware::from_fn_with_state(state, auth_middleware));
-    }
 
     let cors = tower_http::cors::CorsLayer::new()
         .allow_origin(tower_http::cors::Any)

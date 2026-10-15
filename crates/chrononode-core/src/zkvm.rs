@@ -48,6 +48,13 @@ pub fn bytes_to_address(chain_id: &str, bytes: &[u8]) -> String {
 ///
 /// In mock mode, returns dummy proof data without executing the guest program.
 /// In real mode, requires a valid SP1 ELF binary.
+///
+/// The returned `proof_hex` is the **bincode serialization of the full
+/// `SP1ProofWithPublicValues`** — the round-trippable artifact for
+/// [`verify_sp1_proof`]. On-chain submission to the SP1 verifier contract
+/// instead wants `SP1ProofWithPublicValues::bytes()` (4-byte vkey hash +
+/// encoded proof); convert before calibrating `cast`/contract calls.
+#[allow(unused_variables)] // `elf` is only read by the zkvm-gated branch below
 pub fn generate_sp1_proof(
     elf: &[u8],
     input: &GuestInput,
@@ -68,19 +75,81 @@ pub fn generate_sp1_proof(
 
         let client = ProverClient::new();
         let (pk, _) = client.setup(elf);
-        let proof =
-            client.prove(&pk, stdin).groth16().run().map_err(|e| {
-                crate::CoreError::Adapter(format!("SP1 proof generation failed: {}", e))
-            })?;
+        let proof = client.prove(&pk, stdin).groth16().run().map_err(|e| {
+            crate::CoreError::Adapter(format!("SP1 proof generation failed: {}", e))
+        })?;
 
-        let proof_bytes = proof.bytes();
+        // Full struct serialization so verify_sp1_proof can round-trip it.
+        let proof_bytes = bincode::serialize(&proof)
+            .map_err(|e| crate::CoreError::Adapter(format!("SP1 proof serialize failed: {}", e)))?;
         let public_inputs_bytes = proof.public_values.as_slice();
 
-        return Ok((hex::encode(proof_bytes), hex::encode(public_inputs_bytes)));
+        Ok((hex::encode(proof_bytes), hex::encode(public_inputs_bytes)))
     }
 
     #[cfg(not(feature = "zkvm"))]
     Err(crate::CoreError::Adapter(
         "zkVM feature is not enabled. Build with --features zkvm to enable SP1 proving.".into(),
+    ))
+}
+
+/// Verify SP1 proof off-chain.
+///
+/// In mock mode, checks if the proof matches the mock signature.
+/// In real mode, verifies the Groth16 proof against the verification key.
+/// `proof_hex` is the bincode serialization produced by
+/// [`generate_sp1_proof`], not the on-chain verifier encoding.
+#[allow(unused_variables)] // `elf` is only read by the zkvm-gated branch below
+pub fn verify_sp1_proof(
+    elf: &[u8],
+    proof_hex: &str,
+    public_inputs_hex: &str,
+    mock: bool,
+) -> std::result::Result<bool, crate::CoreError> {
+    if mock {
+        if std::env::var("CHRONONODE_ALLOW_MOCK_SP1").is_err() {
+            return Err(crate::CoreError::Adapter(
+                "mock SP1 verification disabled; set CHRONONODE_ALLOW_MOCK_SP1=1 for local testing"
+                    .into(),
+            ));
+        }
+        let expected_mock_proof = hex::encode(b"MOCK_SP1_GROTH16_PROOF_BYTES");
+        if proof_hex != expected_mock_proof {
+            return Ok(false);
+        }
+        let public_inputs_bytes = hex::decode(public_inputs_hex)
+            .map_err(|e| crate::CoreError::Adapter(format!("decode public inputs: {}", e)))?;
+        let input: GuestInput = serde_json::from_slice(&public_inputs_bytes)
+            .map_err(|e| crate::CoreError::Adapter(format!("parse guest input: {}", e)))?;
+        return Ok(input.current_block >= input.dormant_since_block
+            && (input.current_block - input.dormant_since_block) >= input.threshold_blocks);
+    }
+
+    #[cfg(feature = "zkvm")]
+    {
+        use sp1_sdk::{ProverClient, SP1ProofWithPublicValues};
+
+        let client = ProverClient::new();
+        let (_, vk) = client.setup(elf);
+
+        let proof_bytes = hex::decode(proof_hex)
+            .map_err(|e| crate::CoreError::Adapter(format!("decode proof hex: {}", e)))?;
+
+        // bincode, matching generate_sp1_proof's serialization.
+        let proof =
+            bincode::deserialize::<SP1ProofWithPublicValues>(&proof_bytes).map_err(|e| {
+                crate::CoreError::Adapter(format!("Failed to deserialize proof bytes: {}", e))
+            })?;
+
+        client
+            .verify(&proof, &vk)
+            .map(|_| true)
+            .map_err(|e| crate::CoreError::Adapter(format!("SP1 verification failed: {}", e)))
+    }
+
+    #[cfg(not(feature = "zkvm"))]
+    Err(crate::CoreError::Adapter(
+        "zkVM feature is not enabled. Build with --features zkvm to enable SP1 verification."
+            .into(),
     ))
 }

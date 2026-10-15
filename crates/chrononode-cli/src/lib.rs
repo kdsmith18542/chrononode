@@ -1,5 +1,6 @@
 pub mod api;
 pub mod archive;
+pub mod archive_evidence;
 pub mod attestation;
 pub mod cli;
 pub mod evm;

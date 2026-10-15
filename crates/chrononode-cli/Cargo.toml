@@ -14,6 +14,7 @@ chrononode-adapter-localfile = { path = "../chrononode-adapter-localfile" }
 chrononode-adapter-bitcoin = { path = "../chrononode-adapter-bitcoin" }
 chrononode-adapter-bitcoin-light = { path = "../chrononode-adapter-bitcoin-light" }
 chrononode-adapter-doge = { path = "../chrononode-adapter-doge" }
+chrononode-adapter-luckylode = { path = "../chrononode-adapter-luckylode" }
 chrononode-adapter-ethereum = { path = "../chrononode-adapter-ethereum" }
 
 anyhow = "1"
@@ -84,6 +85,7 @@ mockito = "1"
 pretty_assertions = "1"
 sha2 = "0.10"
 proptest = "1.5"
+async-trait = "0.1"
 
 [[bench]]
 name = "benchmarks"

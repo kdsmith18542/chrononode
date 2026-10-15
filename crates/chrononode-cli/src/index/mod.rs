@@ -56,6 +56,7 @@ pub fn configured_index_kind() -> IndexKind {
 
 #[async_trait]
 pub trait IndexBackend: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
     async fn register_chain(
         &self,
         chain_id: &str,
@@ -167,6 +168,22 @@ pub trait IndexBackend: Send + Sync {
         offset: u64,
     ) -> Result<Vec<serde_json::Value>>;
 
+    /// Unspent outputs credited to an address: (tx_hash_hex, vout_index,
+    /// amount_base_units, block_height).
+    async fn get_address_utxos(
+        &self,
+        chain_id: &str,
+        address: &str,
+    ) -> Result<Vec<(String, u32, u64, u64)>>;
+
+    /// Last-seen activity over any of `address_keys` (raw strings and hex
+    /// encodings): activity log first, transaction index as fallback.
+    async fn get_address_last_seen(
+        &self,
+        chain_id: &str,
+        address_keys: &[String],
+    ) -> Result<Option<chrononode_core::evidence::LastSeen>>;
+
     async fn get_events_by_type(
         &self,
         chain_id: &str,
@@ -275,6 +292,7 @@ pub trait IndexBackend: Send + Sync {
         chain_id: &str,
     ) -> Result<Vec<(String, i64, Option<String>, String, Option<i64>)>>;
 
+    #[allow(clippy::too_many_arguments)]
     async fn record_transfer_claim(
         &self,
         chain_id: &str,
@@ -287,7 +305,10 @@ pub trait IndexBackend: Send + Sync {
         evm_wallet: Option<&str>,
     ) -> Result<()>;
 
-    async fn get_unsubmitted_transfer_claims(&self, chain_id: &str) -> Result<Vec<serde_json::Value>>;
+    async fn get_unsubmitted_transfer_claims(
+        &self,
+        chain_id: &str,
+    ) -> Result<Vec<serde_json::Value>>;
 
     async fn mark_transfer_claim_submitted(&self, tx_hash: &str) -> Result<()>;
 
@@ -312,6 +333,15 @@ pub async fn open_index(
         }
         #[cfg(feature = "mongodb")]
         IndexKind::MongoDb => {
+            if std::env::var("CHRONONODE_ALLOW_INDEX_FALLBACK")
+                .ok()
+                .as_deref()
+                != Some("1")
+            {
+                return Err(chrononode_core::CoreError::Storage(
+                    "mongodb index backend is not wired in this build; set CHRONONODE_ALLOW_INDEX_FALLBACK=1 to use sqlite instead".into(),
+                ));
+            }
             tracing::warn!(
                 "mongodb index backend selected, but native mongodb index is not wired in this build; falling back to sqlite at {}",
                 sqlite_path.display()
@@ -321,6 +351,15 @@ pub async fn open_index(
         }
         #[cfg(feature = "scylla")]
         IndexKind::Scylla => {
+            if std::env::var("CHRONONODE_ALLOW_INDEX_FALLBACK")
+                .ok()
+                .as_deref()
+                != Some("1")
+            {
+                return Err(chrononode_core::CoreError::Storage(
+                    "scylla index backend is not wired in this build; set CHRONONODE_ALLOW_INDEX_FALLBACK=1 to use sqlite instead".into(),
+                ));
+            }
             tracing::warn!(
                 "scylla index backend selected, but native scylla index is not wired in this build; falling back to sqlite at {}",
                 sqlite_path.display()
@@ -499,6 +538,22 @@ impl IndexBackend for SqliteIndex {
         offset: u64,
     ) -> Result<Vec<serde_json::Value>> {
         SqliteIndex::get_txns_by_recipient(self, chain_id, recipient_hex, limit, offset).await
+    }
+
+    async fn get_address_utxos(
+        &self,
+        chain_id: &str,
+        address: &str,
+    ) -> Result<Vec<(String, u32, u64, u64)>> {
+        SqliteIndex::get_address_utxos(self, chain_id, address).await
+    }
+
+    async fn get_address_last_seen(
+        &self,
+        chain_id: &str,
+        address_keys: &[String],
+    ) -> Result<Option<chrononode_core::evidence::LastSeen>> {
+        SqliteIndex::get_address_last_seen(self, chain_id, address_keys).await
     }
 
     async fn get_events_by_type(
@@ -685,10 +740,24 @@ impl IndexBackend for SqliteIndex {
         transfer_type: &str,
         evm_wallet: Option<&str>,
     ) -> Result<()> {
-        SqliteIndex::record_transfer_claim(self, chain_id, source_address, destination_address, tx_hash, amount, block_height, transfer_type, evm_wallet).await
+        SqliteIndex::record_transfer_claim(
+            self,
+            chain_id,
+            source_address,
+            destination_address,
+            tx_hash,
+            amount,
+            block_height,
+            transfer_type,
+            evm_wallet,
+        )
+        .await
     }
 
-    async fn get_unsubmitted_transfer_claims(&self, chain_id: &str) -> Result<Vec<serde_json::Value>> {
+    async fn get_unsubmitted_transfer_claims(
+        &self,
+        chain_id: &str,
+    ) -> Result<Vec<serde_json::Value>> {
         SqliteIndex::get_unsubmitted_transfer_claims(self, chain_id).await
     }
 
@@ -870,6 +939,22 @@ impl IndexBackend for PostgresIndex {
         offset: u64,
     ) -> Result<Vec<serde_json::Value>> {
         PostgresIndex::get_txns_by_recipient(self, chain_id, recipient_hex, limit, offset).await
+    }
+
+    async fn get_address_utxos(
+        &self,
+        chain_id: &str,
+        address: &str,
+    ) -> Result<Vec<(String, u32, u64, u64)>> {
+        PostgresIndex::get_address_utxos(self, chain_id, address).await
+    }
+
+    async fn get_address_last_seen(
+        &self,
+        chain_id: &str,
+        address_keys: &[String],
+    ) -> Result<Option<chrononode_core::evidence::LastSeen>> {
+        PostgresIndex::get_address_last_seen(self, chain_id, address_keys).await
     }
 
     async fn get_events_by_type(
@@ -1063,10 +1148,24 @@ impl IndexBackend for PostgresIndex {
         transfer_type: &str,
         evm_wallet: Option<&str>,
     ) -> Result<()> {
-        PostgresIndex::record_transfer_claim(self, chain_id, source_address, destination_address, tx_hash, amount, block_height, transfer_type, evm_wallet).await
+        PostgresIndex::record_transfer_claim(
+            self,
+            chain_id,
+            source_address,
+            destination_address,
+            tx_hash,
+            amount,
+            block_height,
+            transfer_type,
+            evm_wallet,
+        )
+        .await
     }
 
-    async fn get_unsubmitted_transfer_claims(&self, chain_id: &str) -> Result<Vec<serde_json::Value>> {
+    async fn get_unsubmitted_transfer_claims(
+        &self,
+        chain_id: &str,
+    ) -> Result<Vec<serde_json::Value>> {
         PostgresIndex::get_unsubmitted_transfer_claims(self, chain_id).await
     }
 
@@ -1088,6 +1187,14 @@ impl chrononode_core::evidence::TxLookupBackend for SqliteIndex {
     ) -> Result<Option<serde_json::Value>> {
         self.get_transaction_by_hash(chain_id, tx_hash_hex).await
     }
+
+    async fn get_address_last_seen(
+        &self,
+        chain_id: &str,
+        address_keys: &[String],
+    ) -> Result<Option<chrononode_core::evidence::LastSeen>> {
+        SqliteIndex::get_address_last_seen(self, chain_id, address_keys).await
+    }
 }
 
 #[cfg(feature = "postgres")]
@@ -1099,5 +1206,13 @@ impl chrononode_core::evidence::TxLookupBackend for PostgresIndex {
         tx_hash_hex: &str,
     ) -> Result<Option<serde_json::Value>> {
         self.get_transaction_by_hash(chain_id, tx_hash_hex).await
+    }
+
+    async fn get_address_last_seen(
+        &self,
+        chain_id: &str,
+        address_keys: &[String],
+    ) -> Result<Option<chrononode_core::evidence::LastSeen>> {
+        PostgresIndex::get_address_last_seen(self, chain_id, address_keys).await
     }
 }

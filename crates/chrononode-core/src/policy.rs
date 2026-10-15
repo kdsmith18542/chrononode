@@ -46,9 +46,15 @@ pub enum NodeParam {
     Float(f64),
     Bool(bool),
     StringList(Vec<String>),
-    UintRange { min: u64, max: u64 },
+    UintRange {
+        min: u64,
+        max: u64,
+    },
     ConfidenceTier(u8),
-    Selector { options: Vec<String>, selected: Option<String> },
+    Selector {
+        options: Vec<String>,
+        selected: Option<String>,
+    },
 }
 
 /// A single node in the policy graph.
@@ -128,11 +134,17 @@ impl PolicyGraph {
     }
 
     pub fn get_outputs(&self) -> Vec<&PolicyNode> {
-        self.nodes.iter().filter(|n| n.node_type == NodeType::Output).collect()
+        self.nodes
+            .iter()
+            .filter(|n| n.node_type == NodeType::Output)
+            .collect()
     }
 
     pub fn get_inputs(&self) -> Vec<&PolicyNode> {
-        self.nodes.iter().filter(|n| n.node_type == NodeType::Input).collect()
+        self.nodes
+            .iter()
+            .filter(|n| n.node_type == NodeType::Input)
+            .collect()
     }
 
     pub fn validate(&self) -> Result<(), Vec<String>> {
@@ -155,11 +167,17 @@ impl PolicyGraph {
         for node in &self.nodes {
             let incoming = self.edges.iter().filter(|e| e.target == node.id).count();
             if node.node_type != NodeType::Input && incoming == 0 {
-                errors.push(format!("Node '{}' ({}) has no incoming edges", node.label, node.id));
+                errors.push(format!(
+                    "Node '{}' ({}) has no incoming edges",
+                    node.label, node.id
+                ));
             }
             let outgoing = self.edges.iter().filter(|e| e.source == node.id).count();
             if node.node_type != NodeType::Output && outgoing == 0 {
-                errors.push(format!("Node '{}' ({}) has no outgoing edges", node.label, node.id));
+                errors.push(format!(
+                    "Node '{}' ({}) has no outgoing edges",
+                    node.label, node.id
+                ));
             }
         }
 
@@ -176,13 +194,12 @@ impl PolicyGraph {
     }
 
     fn has_cycle(&self) -> bool {
-        let adj: HashMap<&str, Vec<&str>> = self
-            .edges
-            .iter()
-            .fold(HashMap::new(), |mut acc, e| {
-                acc.entry(e.source.as_str()).or_default().push(e.target.as_str());
-                acc
-            });
+        let adj: HashMap<&str, Vec<&str>> = self.edges.iter().fold(HashMap::new(), |mut acc, e| {
+            acc.entry(e.source.as_str())
+                .or_default()
+                .push(e.target.as_str());
+            acc
+        });
 
         let mut visited = HashMap::new();
         for node in &self.nodes {
@@ -200,7 +217,7 @@ impl PolicyGraph {
         visited: &mut HashMap<&'a str, bool>,
     ) -> bool {
         if visited.contains_key(node) {
-            return *visited.get(node).unwrap_or(&false) == false;
+            return !*visited.get(node).unwrap_or(&false);
         }
         visited.insert(node, false);
         if let Some(neighbors) = adj.get(node) {
@@ -274,8 +291,13 @@ pub struct MultiplierApplication {
 pub struct PolicyEngine;
 
 impl PolicyEngine {
-    pub fn evaluate(graph: &PolicyGraph, context: &PolicyContext) -> Result<PolicyEvaluation, String> {
-        graph.validate().map_err(|e| format!("Invalid graph: {:?}", e))?;
+    pub fn evaluate(
+        graph: &PolicyGraph,
+        context: &PolicyContext,
+    ) -> Result<PolicyEvaluation, String> {
+        graph
+            .validate()
+            .map_err(|e| format!("Invalid graph: {:?}", e))?;
 
         let adj: HashMap<&str, Vec<(&str, f64)>> = self::build_adjacency(graph);
         let topo = self::topological_sort(graph, &adj)?;
@@ -286,9 +308,7 @@ impl PolicyEngine {
         for node_id in &topo {
             let node = graph.get_node(node_id).ok_or("Node not found")?;
             let value = match node.node_type {
-                NodeType::Input => {
-                    context.reward_amount
-                }
+                NodeType::Input => context.reward_amount,
                 NodeType::Filter => {
                     let val = Self::evaluate_filter(node, context)?;
                     node_values.get(node_id).copied().unwrap_or(val)
@@ -319,9 +339,7 @@ impl PolicyEngine {
                     });
                     output
                 }
-                NodeType::ConfidenceAssigner => {
-                    context.confidence_tier as u64
-                }
+                NodeType::ConfidenceAssigner => context.confidence_tier as u64,
                 NodeType::Cap => {
                     let input_val = Self::get_input_value(node_id, &adj, &node_values);
                     let cap = Self::get_cap(node, context);
@@ -339,14 +357,14 @@ impl PolicyEngine {
                 NodeType::CustomWasm => {
                     return Err("CustomWasm node evaluation requires BaaLS WASM runtime (use policy_runtime.rs)".into());
                 }
-                NodeType::Output => {
-                    Self::get_input_value(node_id, &adj, &node_values)
-                }
+                NodeType::Output => Self::get_input_value(node_id, &adj, &node_values),
             };
             node_values.insert(node_id, value);
         }
 
-        let final_value = graph.get_outputs().first()
+        let final_value = graph
+            .get_outputs()
+            .first()
             .and_then(|o| node_values.get(o.id.as_str()))
             .copied()
             .unwrap_or(0);
@@ -359,7 +377,11 @@ impl PolicyEngine {
         })
     }
 
-    fn get_input_value(node_id: &str, adj: &HashMap<&str, Vec<(&str, f64)>>, values: &HashMap<&str, u64>) -> u64 {
+    fn get_input_value(
+        node_id: &str,
+        adj: &HashMap<&str, Vec<(&str, f64)>>,
+        values: &HashMap<&str, u64>,
+    ) -> u64 {
         adj.iter()
             .filter(|(_, edges)| edges.iter().any(|(t, _)| *t == node_id))
             .filter_map(|(src, _)| values.get(src))
@@ -374,24 +396,35 @@ impl PolicyEngine {
                 "min_confidence_tier" => {
                     if let NodeParam::ConfidenceTier(min_tier) = param {
                         if context.confidence_tier > *min_tier {
-                            return Err(format!("Confidence tier {} below minimum {}", context.confidence_tier, min_tier));
+                            return Err(format!(
+                                "Confidence tier {} below minimum {}",
+                                context.confidence_tier, min_tier
+                            ));
                         }
                     }
                 }
                 "min_dormancy_seconds" => {
                     if let NodeParam::Uint(min_secs) = param {
                         if context.dormancy_seconds < *min_secs {
-                            return Err(format!("Dormancy {}s below minimum {}s", context.dormancy_seconds, min_secs));
+                            return Err(format!(
+                                "Dormancy {}s below minimum {}s",
+                                context.dormancy_seconds, min_secs
+                            ));
                         }
                     }
                 }
                 "allowed_claim_types" => {
-                    if let NodeParam::Selector { options, selected } = param {
-                        if let Some(sel) = selected {
-                            let ct = context.claim_type.to_string();
-                            if *sel != ct && !options.contains(&ct) {
-                                return Err(format!("Claim type {} not in allowed set", context.claim_type));
-                            }
+                    if let NodeParam::Selector {
+                        options,
+                        selected: Some(sel),
+                    } = param
+                    {
+                        let ct = context.claim_type.to_string();
+                        if *sel != ct && !options.contains(&ct) {
+                            return Err(format!(
+                                "Claim type {} not in allowed set",
+                                context.claim_type
+                            ));
                         }
                     }
                 }
@@ -436,22 +469,25 @@ impl PolicyEngine {
 
     pub fn dormancy_multiplier(dormancy_seconds: u64) -> f64 {
         let years = dormancy_seconds as f64 / 31_536_000.0;
-        if years >= 10.0 { 3.0 }
-        else if years >= 5.0 { 2.0 }
-        else if years >= 3.0 { 1.5 }
-        else if years >= 1.0 { 1.0 }
-        else { 0.5 }
+        if years >= 10.0 {
+            3.0
+        } else if years >= 5.0 {
+            2.0
+        } else if years >= 3.0 {
+            1.5
+        } else if years >= 1.0 {
+            1.0
+        } else {
+            0.5
+        }
     }
 
     fn get_cap(node: &PolicyNode, _context: &PolicyContext) -> u64 {
         for (key, param) in &node.params {
-            match key.as_ref() {
-                "max_value" => {
-                    if let NodeParam::Uint(max) = param {
-                        return *max;
-                    }
+            if key.as_str() == "max_value" {
+                if let NodeParam::Uint(max) = param {
+                    return *max;
                 }
-                _ => {}
             }
         }
         u64::MAX
@@ -540,9 +576,10 @@ mod tests {
             id: "filter-1".to_string(),
             label: "Min Confidence".to_string(),
             node_type: NodeType::Filter,
-            params: HashMap::from([
-                ("min_confidence_tier".to_string(), NodeParam::ConfidenceTier(2)),
-            ]),
+            params: HashMap::from([(
+                "min_confidence_tier".to_string(),
+                NodeParam::ConfidenceTier(2),
+            )]),
             position_x: 300.0,
             position_y: 200.0,
             description: "Requires confidence tier ≤ 2".to_string(),
@@ -552,9 +589,7 @@ mod tests {
             id: "mult-1".to_string(),
             label: "Burn Multiplier".to_string(),
             node_type: NodeType::Multiplier,
-            params: HashMap::from([
-                ("multiplier".to_string(), NodeParam::Float(1.10)),
-            ]),
+            params: HashMap::from([("multiplier".to_string(), NodeParam::Float(1.10))]),
             position_x: 500.0,
             position_y: 200.0,
             description: "10% boost for burn proof".to_string(),
@@ -659,28 +694,56 @@ mod tests {
     fn test_cap_node() {
         let mut graph = PolicyGraph::new("cap-test".to_string(), "Cap Test".to_string());
         graph.add_node(PolicyNode {
-            id: "i".to_string(), label: "Input".to_string(),
-            node_type: NodeType::Input, params: HashMap::new(),
-            position_x: 0.0, position_y: 0.0, description: "".to_string(),
+            id: "i".to_string(),
+            label: "Input".to_string(),
+            node_type: NodeType::Input,
+            params: HashMap::new(),
+            position_x: 0.0,
+            position_y: 0.0,
+            description: "".to_string(),
         });
         graph.add_node(PolicyNode {
-            id: "c".to_string(), label: "Cap".to_string(),
+            id: "c".to_string(),
+            label: "Cap".to_string(),
             node_type: NodeType::Cap,
             params: HashMap::from([("max_value".to_string(), NodeParam::Uint(500))]),
-            position_x: 100.0, position_y: 0.0, description: "".to_string(),
+            position_x: 100.0,
+            position_y: 0.0,
+            description: "".to_string(),
         });
         graph.add_node(PolicyNode {
-            id: "o".to_string(), label: "Out".to_string(),
-            node_type: NodeType::Output, params: HashMap::new(),
-            position_x: 200.0, position_y: 0.0, description: "".to_string(),
+            id: "o".to_string(),
+            label: "Out".to_string(),
+            node_type: NodeType::Output,
+            params: HashMap::new(),
+            position_x: 200.0,
+            position_y: 0.0,
+            description: "".to_string(),
         });
-        graph.add_edge(PolicyEdge { id: "e1".to_string(), source: "i".to_string(), target: "c".to_string(), label: None, weight: 1.0 });
-        graph.add_edge(PolicyEdge { id: "e2".to_string(), source: "c".to_string(), target: "o".to_string(), label: None, weight: 1.0 });
+        graph.add_edge(PolicyEdge {
+            id: "e1".to_string(),
+            source: "i".to_string(),
+            target: "c".to_string(),
+            label: None,
+            weight: 1.0,
+        });
+        graph.add_edge(PolicyEdge {
+            id: "e2".to_string(),
+            source: "c".to_string(),
+            target: "o".to_string(),
+            label: None,
+            weight: 1.0,
+        });
 
         let context = PolicyContext {
-            chain_id: "btc".to_string(), claim_type: 0, confidence_tier: 1,
-            dormancy_seconds: 0, reward_amount: 1000, campaign_id: 0,
-            source_chain_reputation: 50, additional_params: HashMap::new(),
+            chain_id: "btc".to_string(),
+            claim_type: 0,
+            confidence_tier: 1,
+            dormancy_seconds: 0,
+            reward_amount: 1000,
+            campaign_id: 0,
+            source_chain_reputation: 50,
+            additional_params: HashMap::new(),
         };
 
         let result = PolicyEngine::evaluate(&graph, &context).unwrap();

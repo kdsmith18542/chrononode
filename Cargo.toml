@@ -9,6 +9,7 @@ members = [
     "crates/chrononode-adapter-bitcoin-light",
     "crates/chrononode-adapter-doge",
     "crates/chrononode-adapter-ethereum",
+    "crates/chrononode-adapter-luckylode",
     "crates/chrononode-cli",
     "crates/chrononode-sdk",
 ]

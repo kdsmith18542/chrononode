@@ -202,18 +202,17 @@ pub fn verify_proof_json(proof_json: &ProofJson) -> bool {
     let siblings: Vec<ProofSibling> = proof_json
         .proof
         .iter()
-        .map(|s| {
+        .filter_map(|s| {
             let hash = hex::decode(&s.hash).unwrap_or_default();
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&hash);
-            ProofSibling {
+            let arr: [u8; 32] = hash.try_into().ok()?;
+            Some(ProofSibling {
                 position: if s.position == "left" {
                     SiblingPosition::Left
                 } else {
                     SiblingPosition::Right
                 },
                 hash: arr,
-            }
+            })
         })
         .collect();
     let proof = MerkleProof {
@@ -221,7 +220,11 @@ pub fn verify_proof_json(proof_json: &ProofJson) -> bool {
         siblings,
         checkpoint_root: root_arr,
         leaf_index: proof_json.height,
-        tree_size: proof_json.checkpoint.end_height - proof_json.checkpoint.start_height + 1,
+        tree_size: proof_json
+            .checkpoint
+            .end_height
+            .saturating_sub(proof_json.checkpoint.start_height)
+            .saturating_add(1),
     };
 
     if !verify_proof(&proof) {

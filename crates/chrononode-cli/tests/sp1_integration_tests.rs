@@ -200,4 +200,30 @@ mod sp1_cli_tests {
         assert!(mock);
         // In real usage: chrononode prove --zkvm sp1 --address <addr> --mock
     }
+
+    #[test]
+    fn test_verify_sp1_proof_mock() {
+        use chrononode_core::zkvm::{generate_sp1_proof, verify_sp1_proof, GuestInput};
+
+        // Mock verification is env-gated to keep it out of production paths.
+        std::env::set_var("CHRONONODE_ALLOW_MOCK_SP1", "1");
+
+        let input = GuestInput {
+            chain_id: "bitcoin".to_string(),
+            address: "1A1z7agoat".to_string(),
+            dormant_since_block: 100,
+            current_block: 200,
+            threshold_blocks: 50,
+            blocks: vec![],
+        };
+
+        let (proof_hex, public_inputs_hex) = generate_sp1_proof(&[], &input, true).unwrap();
+        let valid = verify_sp1_proof(&[], &proof_hex, &public_inputs_hex, true).unwrap();
+        assert!(valid, "Mock proof verification failed");
+
+        // Verify that invalid proof fails
+        let invalid_valid =
+            verify_sp1_proof(&[], "invalid_proof", &public_inputs_hex, true).unwrap();
+        assert!(!invalid_valid, "Invalid mock proof verified as valid");
+    }
 }

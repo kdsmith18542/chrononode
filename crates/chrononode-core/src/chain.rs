@@ -144,10 +144,7 @@ pub trait ChainEvidenceAdapter: Send + Sync {
     fn source_type(&self) -> crate::dormancy::EvidenceSourceType;
     async fn latest_height(&self) -> Result<u64>;
 
-    async fn get_address_activity(
-        &self,
-        address: &str,
-    ) -> Result<AddressActivity>;
+    async fn get_address_activity(&self, address: &str) -> Result<AddressActivity>;
 
     async fn verify_ownership_signature(
         &self,
@@ -169,8 +166,5 @@ pub trait ChainEvidenceAdapter: Send + Sync {
         request: DormancyEvidenceRequest,
     ) -> Result<DormancyEvidence>;
 
-    async fn verify_evidence(
-        &self,
-        evidence: &DormancyEvidence,
-    ) -> Result<bool>;
+    async fn verify_evidence(&self, evidence: &DormancyEvidence) -> Result<bool>;
 }

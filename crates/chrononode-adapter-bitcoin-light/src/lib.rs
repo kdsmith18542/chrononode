@@ -1,10 +1,10 @@
 use async_trait::async_trait;
 use chrononode_adapter_sdk::retry::retry_with_backoff_predicate;
-use chrononode_core::{BlockModel, ChainAdapter, ChronoBlock, ChronoTx, CoreError, Result};
 use chrononode_core::address_evidence::{
-    AddressEvidenceAdapter, AddressSummary, AddressTx, AddressLastActivity,
-    AddressTransferEvidence, TxMerkleProof, UtxoEntry, UtxoStatus,
+    AddressEvidenceAdapter, AddressLastActivity, AddressSummary, AddressTransferEvidence,
+    AddressTx, TxMerkleProof, UtxoEntry, UtxoStatus,
 };
+use chrononode_core::{BlockModel, ChainAdapter, ChronoBlock, ChronoTx, CoreError, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -804,21 +804,38 @@ impl AddressEvidenceAdapter for BitcoinLightAdapter {
 
     async fn get_address_txs(&self, address: &str, limit: usize) -> Result<Vec<AddressTx>> {
         let data = self.get(&format!("/address/{}/txs", address)).await?;
-        let txs = data.as_array().ok_or_else(|| CoreError::Adapter("expected array".into()))?;
+        let txs = data
+            .as_array()
+            .ok_or_else(|| CoreError::Adapter("expected array".into()))?;
 
         let mut result = Vec::new();
         for tx in txs.iter().take(limit) {
-            let vin_sum: i64 = tx["vin"].as_array().map(|vins| {
-                vins.iter().filter_map(|vin| vin["prevout"]["value"].as_u64()).sum::<u64>() as i64
-            }).unwrap_or(0);
+            let vin_sum: i64 = tx["vin"]
+                .as_array()
+                .map(|vins| {
+                    vins.iter()
+                        .filter_map(|vin| vin["prevout"]["value"].as_u64())
+                        .sum::<u64>() as i64
+                })
+                .unwrap_or(0);
 
-            let vout_sum: i64 = tx["vout"].as_array().map(|vouts| {
-                vouts.iter().filter_map(|vout| vout["value"].as_u64()).sum::<u64>() as i64
-            }).unwrap_or(0);
+            let vout_sum: i64 = tx["vout"]
+                .as_array()
+                .map(|vouts| {
+                    vouts
+                        .iter()
+                        .filter_map(|vout| vout["value"].as_u64())
+                        .sum::<u64>() as i64
+                })
+                .unwrap_or(0);
 
-            let is_outgoing = tx["vin"].as_array().map(|vins| {
-                vins.iter().any(|vin| vin["prevout"]["scriptpubkey_address"].as_str() == Some(address))
-            }).unwrap_or(false);
+            let is_outgoing = tx["vin"]
+                .as_array()
+                .map(|vins| {
+                    vins.iter()
+                        .any(|vin| vin["prevout"]["scriptpubkey_address"].as_str() == Some(address))
+                })
+                .unwrap_or(false);
 
             let mut peers = Vec::new();
             for vin in tx["vin"].as_array().unwrap_or(&vec![]) {
@@ -844,9 +861,17 @@ impl AddressEvidenceAdapter for BitcoinLightAdapter {
         Ok(result)
     }
 
-    async fn get_activity_after(&self, address: &str, after_txid: &str) -> Result<Option<AddressLastActivity>> {
-        let data = self.get(&format!("/address/{}/txs/chain/{}", address, after_txid)).await?;
-        let txs = data.as_array().ok_or_else(|| CoreError::Adapter("expected array".into()))?;
+    async fn get_activity_after(
+        &self,
+        address: &str,
+        after_txid: &str,
+    ) -> Result<Option<AddressLastActivity>> {
+        let data = self
+            .get(&format!("/address/{}/txs/chain/{}", address, after_txid))
+            .await?;
+        let txs = data
+            .as_array()
+            .ok_or_else(|| CoreError::Adapter("expected array".into()))?;
 
         if txs.is_empty() {
             return Ok(None);
@@ -870,7 +895,9 @@ impl AddressEvidenceAdapter for BitcoinLightAdapter {
 
     async fn get_last_activity(&self, address: &str) -> Result<Option<AddressLastActivity>> {
         let txs = self.get_address_txs(address, 1).await?;
-        if txs.is_empty() { return Ok(None); }
+        if txs.is_empty() {
+            return Ok(None);
+        }
         let tx = &txs[0];
         let current = self.current_height().await?;
         Ok(Some(AddressLastActivity {
@@ -885,7 +912,11 @@ impl AddressEvidenceAdapter for BitcoinLightAdapter {
         }))
     }
 
-    async fn verify_transfer_tx(&self, txid: &str, expected_to: &str) -> Result<AddressTransferEvidence> {
+    async fn verify_transfer_tx(
+        &self,
+        txid: &str,
+        expected_to: &str,
+    ) -> Result<AddressTransferEvidence> {
         let data = self.get(&format!("/tx/{}", txid)).await?;
 
         let confirmed = data["status"]["confirmed"].as_bool().unwrap_or(false);
@@ -898,7 +929,9 @@ impl AddressEvidenceAdapter for BitcoinLightAdapter {
 
         for vin in data["vin"].as_array().unwrap_or(&vec![]) {
             if let Some(addr) = vin["prevout"]["scriptpubkey_address"].as_str() {
-                if from_addr.is_empty() { from_addr = addr.to_string(); }
+                if from_addr.is_empty() {
+                    from_addr = addr.to_string();
+                }
             }
         }
         for vout in data["vout"].as_array().unwrap_or(&vec![]) {
@@ -922,7 +955,8 @@ impl AddressEvidenceAdapter for BitcoinLightAdapter {
 
     async fn current_height(&self) -> Result<u64> {
         let data = self.get("/blocks/tip/height").await?;
-        data.as_u64().ok_or_else(|| CoreError::Adapter("invalid tip height".into()))
+        data.as_u64()
+            .ok_or_else(|| CoreError::Adapter("invalid tip height".into()))
     }
 
     async fn get_merkle_proof(&self, txid: &str) -> Result<TxMerkleProof> {
@@ -931,8 +965,13 @@ impl AddressEvidenceAdapter for BitcoinLightAdapter {
             txid: txid.to_string(),
             block_height: data["block_height"].as_u64().unwrap_or(0),
             block_hash: data["block_hash"].as_str().unwrap_or("").to_string(),
-            merkle_branch: data["merkle"].as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+            merkle_branch: data["merkle"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
                 .unwrap_or_default(),
             tx_index_in_block: data["pos"].as_u64().unwrap_or(0),
         })
@@ -940,19 +979,24 @@ impl AddressEvidenceAdapter for BitcoinLightAdapter {
 
     async fn get_utxos(&self, address: &str) -> Result<Vec<UtxoEntry>> {
         let data = self.get(&format!("/address/{}/utxo", address)).await?;
-        let utxos = data.as_array().ok_or_else(|| CoreError::Adapter("expected array".into()))?;
-        utxos.iter().map(|u| {
-            Ok(UtxoEntry {
-                txid: u["txid"].as_str().unwrap_or("").to_string(),
-                vout: u["vout"].as_u64().unwrap_or(0) as u32,
-                value_satoshis: u["value"].as_u64().unwrap_or(0),
-                block_height: u["status"]["block_height"].as_u64(),
-                status: UtxoStatus {
-                    confirmed: u["status"]["confirmed"].as_bool().unwrap_or(false),
+        let utxos = data
+            .as_array()
+            .ok_or_else(|| CoreError::Adapter("expected array".into()))?;
+        utxos
+            .iter()
+            .map(|u| {
+                Ok(UtxoEntry {
+                    txid: u["txid"].as_str().unwrap_or("").to_string(),
+                    vout: u["vout"].as_u64().unwrap_or(0) as u32,
+                    value_satoshis: u["value"].as_u64().unwrap_or(0),
                     block_height: u["status"]["block_height"].as_u64(),
-                },
+                    status: UtxoStatus {
+                        confirmed: u["status"]["confirmed"].as_bool().unwrap_or(false),
+                        block_height: u["status"]["block_height"].as_u64(),
+                    },
+                })
             })
-        }).collect()
+            .collect()
     }
 }
 

@@ -1,10 +1,10 @@
 use async_trait::async_trait;
 use chrononode_adapter_sdk::retry::retry_with_backoff_predicate;
-use chrononode_core::{BlockModel, ChainAdapter, ChronoBlock, ChronoTx, CoreError, Result};
 use chrononode_core::address_evidence::{
-    AddressEvidenceAdapter, AddressSummary, AddressTx, AddressLastActivity,
-    AddressTransferEvidence, TxMerkleProof, UtxoEntry, UtxoStatus,
+    AddressEvidenceAdapter, AddressLastActivity, AddressSummary, AddressTransferEvidence,
+    AddressTx, TxMerkleProof, UtxoEntry, UtxoStatus,
 };
+use chrononode_core::{BlockModel, ChainAdapter, ChronoBlock, ChronoTx, CoreError, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -786,12 +786,18 @@ impl AddressEvidenceAdapter for DogeAdapter {
         let balance = data["balance"].as_u64().unwrap_or(0);
         let tx_count = data["n_tx"].as_u64().unwrap_or(0);
         let unconfirmed = data["unconfirmed_n_tx"].as_u64().unwrap_or(0);
-        let last_txid = data["txrefs"].as_array().and_then(|arr| arr.first())
+        let last_txid = data["txrefs"]
+            .as_array()
+            .and_then(|arr| arr.first())
             .and_then(|tx| tx["tx_hash"].as_str().map(|s| s.to_string()));
 
-        let last_height = data["txrefs"].as_array().and_then(|arr| arr.first())
+        let last_height = data["txrefs"]
+            .as_array()
+            .and_then(|arr| arr.first())
             .and_then(|tx| tx["block_height"].as_u64());
-        let last_time = data["txrefs"].as_array().and_then(|arr| arr.first())
+        let last_time = data["txrefs"]
+            .as_array()
+            .and_then(|arr| arr.first())
             .and_then(|tx| tx["confirmed"].as_str())
             .map(|_| 0u64); // BlockCypher doesn't give timestamp directly
 
@@ -809,43 +815,71 @@ impl AddressEvidenceAdapter for DogeAdapter {
     }
 
     async fn get_address_txs(&self, address: &str, limit: usize) -> Result<Vec<AddressTx>> {
-        let data = self.get(&format!("/addrs/{}/full?limit={}", address, limit.min(50))).await?;
-        let txs = data["txs"].as_array().ok_or_else(|| CoreError::Adapter("expected txs array".into()))?;
+        let data = self
+            .get(&format!("/addrs/{}/full?limit={}", address, limit.min(50)))
+            .await?;
+        let txs = data["txs"]
+            .as_array()
+            .ok_or_else(|| CoreError::Adapter("expected txs array".into()))?;
 
-        txs.iter().take(limit).map(|tx| {
-            let value: i64 = tx["inputs"].as_array().map(|ins| {
-                ins.iter().filter_map(|i| i["output_value"].as_u64()).sum::<u64>() as i64
-            }).unwrap_or(0)
-            - tx["outputs"].as_array().map(|outs| {
-                outs.iter().filter_map(|o| o["value"].as_u64()).sum::<u64>() as i64
-            }).unwrap_or(0);
+        txs.iter()
+            .take(limit)
+            .map(|tx| {
+                let value: i64 = tx["inputs"]
+                    .as_array()
+                    .map(|ins| {
+                        ins.iter()
+                            .filter_map(|i| i["output_value"].as_u64())
+                            .sum::<u64>() as i64
+                    })
+                    .unwrap_or(0)
+                    - tx["outputs"]
+                        .as_array()
+                        .map(|outs| {
+                            outs.iter().filter_map(|o| o["value"].as_u64()).sum::<u64>() as i64
+                        })
+                        .unwrap_or(0);
 
-            let mut peers = Vec::new();
-            for input in tx["inputs"].as_array().unwrap_or(&vec![]) {
-                for addr in input["addresses"].as_array().unwrap_or(&vec![]) {
-                    if let Some(a) = addr.as_str() { peers.push(a.to_string()); }
+                let mut peers = Vec::new();
+                for input in tx["inputs"].as_array().unwrap_or(&vec![]) {
+                    for addr in input["addresses"].as_array().unwrap_or(&vec![]) {
+                        if let Some(a) = addr.as_str() {
+                            peers.push(a.to_string());
+                        }
+                    }
                 }
-            }
-            for output in tx["outputs"].as_array().unwrap_or(&vec![]) {
-                for addr in output["addresses"].as_array().unwrap_or(&vec![]) {
-                    if let Some(a) = addr.as_str() { peers.push(a.to_string()); }
+                for output in tx["outputs"].as_array().unwrap_or(&vec![]) {
+                    for addr in output["addresses"].as_array().unwrap_or(&vec![]) {
+                        if let Some(a) = addr.as_str() {
+                            peers.push(a.to_string());
+                        }
+                    }
                 }
-            }
 
-            Ok(AddressTx {
-                txid: tx["hash"].as_str().unwrap_or("").to_string(),
-                block_height: tx["block_height"].as_u64(),
-                timestamp: tx["confirmed"].as_str().and_then(|s| s.parse::<u64>().ok()),
-                confirmed: tx["confirmed"].as_str().map(|s| !s.is_empty()).unwrap_or(false),
-                value_satoshis: value,
-                peers,
+                Ok(AddressTx {
+                    txid: tx["hash"].as_str().unwrap_or("").to_string(),
+                    block_height: tx["block_height"].as_u64(),
+                    timestamp: tx["confirmed"].as_str().and_then(|s| s.parse::<u64>().ok()),
+                    confirmed: tx["confirmed"]
+                        .as_str()
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false),
+                    value_satoshis: value,
+                    peers,
+                })
             })
-        }).collect()
+            .collect()
     }
 
-    async fn get_activity_after(&self, address: &str, _after_txid: &str) -> Result<Option<AddressLastActivity>> {
+    async fn get_activity_after(
+        &self,
+        address: &str,
+        _after_txid: &str,
+    ) -> Result<Option<AddressLastActivity>> {
         let txs = self.get_address_txs(address, 5).await?;
-        if txs.is_empty() { return Ok(None); }
+        if txs.is_empty() {
+            return Ok(None);
+        }
         let tx = &txs[0];
         let current = self.current_height().await?;
         Ok(Some(AddressLastActivity {
@@ -862,7 +896,9 @@ impl AddressEvidenceAdapter for DogeAdapter {
 
     async fn get_last_activity(&self, address: &str) -> Result<Option<AddressLastActivity>> {
         let txs = self.get_address_txs(address, 1).await?;
-        if txs.is_empty() { return Ok(None); }
+        if txs.is_empty() {
+            return Ok(None);
+        }
         let tx = &txs[0];
         let current = self.current_height().await?;
         Ok(Some(AddressLastActivity {
@@ -877,7 +913,11 @@ impl AddressEvidenceAdapter for DogeAdapter {
         }))
     }
 
-    async fn verify_transfer_tx(&self, txid: &str, expected_to: &str) -> Result<AddressTransferEvidence> {
+    async fn verify_transfer_tx(
+        &self,
+        txid: &str,
+        expected_to: &str,
+    ) -> Result<AddressTransferEvidence> {
         let data = self.get(&format!("/txs/{}", txid)).await?;
 
         let mut from_addrs = Vec::new();
@@ -886,12 +926,16 @@ impl AddressEvidenceAdapter for DogeAdapter {
 
         for input in data["inputs"].as_array().unwrap_or(&vec![]) {
             for addr in input["addresses"].as_array().unwrap_or(&vec![]) {
-                if let Some(a) = addr.as_str() { from_addrs.push(a.to_string()); }
+                if let Some(a) = addr.as_str() {
+                    from_addrs.push(a.to_string());
+                }
             }
         }
         for output in data["outputs"].as_array().unwrap_or(&vec![]) {
             for addr in output["addresses"].as_array().unwrap_or(&vec![]) {
-                if let Some(a) = addr.as_str() { to_addrs.push(a.to_string()); }
+                if let Some(a) = addr.as_str() {
+                    to_addrs.push(a.to_string());
+                }
             }
             amount += output["value"].as_u64().unwrap_or(0);
         }
@@ -902,36 +946,50 @@ impl AddressEvidenceAdapter for DogeAdapter {
             to_address: to_addrs.join(","),
             amount_satoshis: amount,
             block_height: data["block_height"].as_u64(),
-            timestamp: data["confirmed"].as_str().and_then(|s| s.parse::<u64>().ok()),
-            confirmed: data["confirmed"].as_str().map(|s| !s.is_empty()).unwrap_or(false),
+            timestamp: data["confirmed"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok()),
+            confirmed: data["confirmed"]
+                .as_str()
+                .map(|s| !s.is_empty())
+                .unwrap_or(false),
             matched_expected_to: to_addrs.contains(&expected_to.to_string()),
         })
     }
 
     async fn current_height(&self) -> Result<u64> {
         let data = self.get("/").await?;
-        data["height"].as_u64().ok_or_else(|| CoreError::Adapter("invalid chain height".into()))
+        data["height"]
+            .as_u64()
+            .ok_or_else(|| CoreError::Adapter("invalid chain height".into()))
     }
 
     async fn get_merkle_proof(&self, _txid: &str) -> Result<TxMerkleProof> {
-        Err(CoreError::Adapter("BlockCypher does not expose Merkle proofs; use RPC fallback or blockstream API".into()))
+        Err(CoreError::Adapter(
+            "BlockCypher does not expose Merkle proofs; use RPC fallback or blockstream API".into(),
+        ))
     }
 
     async fn get_utxos(&self, address: &str) -> Result<Vec<UtxoEntry>> {
-        let data = self.get(&format!("/addrs/{}/?unspentOnly=true", address)).await?;
+        let data = self
+            .get(&format!("/addrs/{}/?unspentOnly=true", address))
+            .await?;
         let txrefs = data["txrefs"].as_array().cloned().unwrap_or_default();
-        txrefs.iter().map(|u| {
-            Ok(UtxoEntry {
-                txid: u["tx_hash"].as_str().unwrap_or("").to_string(),
-                vout: u["tx_output_n"].as_u64().unwrap_or(0) as u32,
-                value_satoshis: u["value"].as_u64().unwrap_or(0),
-                block_height: u["block_height"].as_u64(),
-                status: UtxoStatus {
-                    confirmed: u["confirmations"].as_u64().unwrap_or(0) > 0,
+        txrefs
+            .iter()
+            .map(|u| {
+                Ok(UtxoEntry {
+                    txid: u["tx_hash"].as_str().unwrap_or("").to_string(),
+                    vout: u["tx_output_n"].as_u64().unwrap_or(0) as u32,
+                    value_satoshis: u["value"].as_u64().unwrap_or(0),
                     block_height: u["block_height"].as_u64(),
-                },
+                    status: UtxoStatus {
+                        confirmed: u["confirmations"].as_u64().unwrap_or(0) > 0,
+                        block_height: u["block_height"].as_u64(),
+                    },
+                })
             })
-        }).collect()
+            .collect()
     }
 }
 

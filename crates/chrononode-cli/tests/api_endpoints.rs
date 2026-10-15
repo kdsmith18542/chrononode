@@ -71,7 +71,9 @@ async fn setup_test_state() -> (Arc<ArchivePipeline>, TempDir) {
         .await
         .unwrap();
 
-    let pipeline = Arc::new(ArchivePipeline::new(adapter, storage, Box::new(index)));
+    let mut pipeline = ArchivePipeline::new(adapter, storage, Box::new(index));
+    pipeline.config.zkvm.use_mock_verifier = true;
+    let pipeline = Arc::new(pipeline);
 
     for h in 0..5 {
         let block = make_test_block(h);
@@ -115,6 +117,7 @@ async fn test_api_health_endpoint() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -137,9 +140,10 @@ async fn test_artifact_submit_metadata_and_bytes_roundtrip() {
     let state = Arc::new(ApiState {
         pipeline: Some(pipeline),
         metrics: ApiMetrics::new(),
-        api_key: None,
+        api_key: Some("test-key".to_string()),
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -151,6 +155,7 @@ async fn test_artifact_submit_metadata_and_bytes_roundtrip() {
                 .method("POST")
                 .uri("/v1/artifacts")
                 .header("content-type", "application/octet-stream")
+                .header("X-API-Key", "test-key")
                 .body(Body::from(artifact_bytes.clone()))
                 .unwrap(),
         )
@@ -205,6 +210,7 @@ async fn test_artifact_lookup_rejects_invalid_hash() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -229,6 +235,7 @@ async fn test_api_list_chains() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -257,6 +264,7 @@ async fn test_api_get_block_by_height() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -285,6 +293,7 @@ async fn test_api_get_block_not_found() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -310,6 +319,7 @@ async fn test_api_get_block_by_hash() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -332,6 +342,7 @@ async fn test_api_block_range_json() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -362,6 +373,7 @@ async fn test_api_block_range_ndjson() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -394,6 +406,7 @@ async fn test_api_block_range_too_large() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -419,6 +432,7 @@ async fn test_api_get_block_proof() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -446,6 +460,7 @@ async fn test_api_verify_proof() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -483,6 +498,7 @@ async fn test_api_txs_by_sender() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -509,6 +525,7 @@ async fn test_api_txs_by_recipient() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -534,6 +551,7 @@ async fn test_api_events_by_type() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -565,14 +583,17 @@ async fn test_api_auth_middleware_rejects_missing_key() {
         api_key: Some("secret-key".to_string()),
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
     let response = app
         .oneshot(
             Request::builder()
-                .uri("/health")
-                .body(Body::empty())
+                .method("POST")
+                .uri("/v1/artifacts")
+                .header("content-type", "application/octet-stream")
+                .body(Body::from("protected"))
                 .unwrap(),
         )
         .await
@@ -590,15 +611,18 @@ async fn test_api_auth_middleware_accepts_valid_key() {
         api_key: Some("secret-key".to_string()),
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
     let response = app
         .oneshot(
             Request::builder()
-                .uri("/health")
+                .method("POST")
+                .uri("/v1/artifacts")
+                .header("content-type", "application/octet-stream")
                 .header("X-API-Key", "secret-key")
-                .body(Body::empty())
+                .body(Body::from("protected"))
                 .unwrap(),
         )
         .await
@@ -616,6 +640,7 @@ async fn test_api_openapi_docs_available() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -643,6 +668,7 @@ async fn test_api_pagination() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -728,6 +754,7 @@ async fn test_api_list_chains_pagination() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -803,6 +830,7 @@ async fn test_api_get_sp1_proof() {
         api_key: None,
         rate_limiter: RateLimiter::new(1000),
         operator_keypair: None,
+        artifact_registry_path: None,
     });
     let app = build_router(state);
 
@@ -826,5 +854,106 @@ async fn test_api_get_sp1_proof() {
     #[cfg(not(feature = "zkvm"))]
     {
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+}
+
+#[tokio::test]
+async fn test_api_verify_sp1_proof() {
+    std::env::set_var("CHRONONODE_ALLOW_MOCK_SP1", "1");
+    let (pipeline, _dir) = setup_test_state().await;
+
+    let address = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".to_string();
+    pipeline
+        .index
+        .add_watched_address("mock", &address, 0, None, None)
+        .await
+        .unwrap();
+    pipeline
+        .index
+        .set_dormant("mock", &address, 0, 1, 4)
+        .await
+        .unwrap();
+
+    let state = Arc::new(ApiState {
+        pipeline: Some(pipeline),
+        metrics: ApiMetrics::new(),
+        api_key: Some("test-key".to_string()),
+        rate_limiter: RateLimiter::new(1000),
+        operator_keypair: None,
+        artifact_registry_path: None,
+    });
+    let app = build_router(state);
+
+    #[cfg(feature = "zkvm")]
+    {
+        // 1. Get the mock SP1 proof
+        let uri = format!("/v1/proofs/{}/sp1?mock=true", address);
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_to_string(response.into_body()).await;
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let proof = &json["proof"];
+        let zk_proof = proof["zk_proof"].as_str().unwrap().to_string();
+        let public_inputs = proof["public_inputs"].as_str().unwrap().to_string();
+
+        // 2. Post the proof to /v1/proofs/verify/sp1
+        let verify_body = serde_json::json!({
+            "proof_hex": zk_proof,
+            "public_inputs_hex": public_inputs,
+            "mock": true
+        });
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/proofs/verify/sp1")
+                    .header("content-type", "application/json")
+                    .header("X-API-Key", "test-key")
+                    .body(Body::from(serde_json::to_string(&verify_body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let verify_body_str = body_to_string(response.into_body()).await;
+        let verify_json: serde_json::Value = serde_json::from_str(&verify_body_str).unwrap();
+        assert!(verify_json["valid"].as_bool().unwrap());
+    }
+    #[cfg(not(feature = "zkvm"))]
+    {
+        // In non-zkvm mode, get_sp1_proof returns NOT_IMPLEMENTED, so we can't fetch it,
+        // but we can still POST a manual mock proof directly to /v1/proofs/verify/sp1!
+        let verify_body = serde_json::json!({
+            "proof_hex": hex::encode(b"MOCK_SP1_GROTH16_PROOF_BYTES"),
+            "public_inputs_hex": hex::encode(serde_json::to_vec(&chrononode_core::zkvm::GuestInput {
+                chain_id: "mock".to_string(),
+                address,
+                dormant_since_block: 0,
+                current_block: 4,
+                threshold_blocks: 1,
+                blocks: vec![],
+            }).unwrap()),
+            "mock": true
+        });
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/proofs/verify/sp1")
+                    .header("content-type", "application/json")
+                    .header("X-API-Key", "test-key")
+                    .body(Body::from(serde_json::to_string(&verify_body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let verify_body_str = body_to_string(response.into_body()).await;
+        let verify_json: serde_json::Value = serde_json::from_str(&verify_body_str).unwrap();
+        assert!(verify_json["valid"].as_bool().unwrap());
     }
 }

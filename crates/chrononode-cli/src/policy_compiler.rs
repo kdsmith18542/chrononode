@@ -7,9 +7,7 @@
 /// using the wasm emit crate. The output module exports:
 ///   - evaluate(ctx_ptr: i32, ctx_len: i32) -> i32  (returns reward amount)
 ///   - validate() -> i32                             (returns 0 on success)
-use chrononode_core::policy::{
-    NodeType, PolicyGraph,
-};
+use chrononode_core::policy::{NodeType, PolicyGraph};
 use sha2::Digest;
 use std::collections::HashMap;
 use std::path::Path;
@@ -26,9 +24,11 @@ pub struct CompiledPolicy {
 
 /// Compile a policy graph to WASM bytecode.
 pub fn compile_policy(graph: &PolicyGraph) -> Result<CompiledPolicy, String> {
-    graph.validate().map_err(|e| format!("Graph validation failed: {:?}", e))?;
+    graph
+        .validate()
+        .map_err(|e| format!("Graph validation failed: {:?}", e))?;
 
-    let mut wasm = generate_wasm_module(graph)?;
+    let wasm = generate_wasm_module(graph)?;
     let wasm_hash = hex::encode(sha2::Sha256::digest(&wasm));
 
     Ok(CompiledPolicy {
@@ -70,14 +70,11 @@ pub fn write_compiled_policy(policy: &CompiledPolicy, output_dir: &Path) -> Resu
 pub fn analyze_policy(graph: &PolicyGraph) -> serde_json::Value {
     let topo_order = graph.nodes.iter().map(|n| n.id.clone()).collect::<Vec<_>>();
 
-    let node_types: HashMap<&str, usize> = graph
-        .nodes
-        .iter()
-        .fold(HashMap::new(), |mut acc, n| {
-            let type_str = format!("{:?}", n.node_type);
-            *acc.entry(Box::leak(type_str.into_boxed_str())).or_insert(0) += 1;
-            acc
-        });
+    let node_types: HashMap<&str, usize> = graph.nodes.iter().fold(HashMap::new(), |mut acc, n| {
+        let type_str = format!("{:?}", n.node_type);
+        *acc.entry(Box::leak(type_str.into_boxed_str())).or_insert(0) += 1;
+        acc
+    });
 
     serde_json::json!({
         "graph_id": graph.id,
@@ -108,8 +105,7 @@ fn generate_wasm_module(graph: &PolicyGraph) -> Result<Vec<u8>, String> {
     let type_content = vec![
         0x02, // 2 types
         // type 0: (i32, i32) -> i32
-        0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
-        // type 1: () -> i32
+        0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, // type 1: () -> i32
         0x60, 0x00, 0x01, 0x7f,
     ];
     bytes.extend_from_slice(&encode_section(&type_content));
@@ -165,7 +161,9 @@ fn generate_wasm_module(graph: &PolicyGraph) -> Result<Vec<u8>, String> {
     //   i32.load       ; load base reward from context
     //   [apply nodes sequentially]
     //   return
-    let topo_order = graph.nodes.iter()
+    let topo_order = graph
+        .nodes
+        .iter()
         .filter(|n| n.node_type != NodeType::Input)
         .map(|n| n.id.clone())
         .collect::<Vec<_>>();
@@ -189,7 +187,7 @@ fn generate_wasm_module(graph: &PolicyGraph) -> Result<Vec<u8>, String> {
                         1.10
                     } else {
                         chrononode_core::policy::PolicyEngine::dormancy_multiplier(
-                            157_680_000 // 5 years default
+                            157_680_000, // 5 years default
                         )
                     };
                     let scaled = (mult * 100.0) as i32;
@@ -232,7 +230,7 @@ fn generate_wasm_module(graph: &PolicyGraph) -> Result<Vec<u8>, String> {
     // Function 1: validate() -> i32 (0 = success)
     let val_body = vec![
         0x41, 0x00, // i32.const 0
-        0x0b,       // end
+        0x0b, // end
     ];
     let val_body_size = val_body.len() as u32;
     let mut val_body_enc = Vec::new();
@@ -282,28 +280,45 @@ mod tests {
     fn sample_graph() -> PolicyGraph {
         let mut graph = PolicyGraph::new("policy-001".to_string(), "Test Policy".to_string());
         graph.add_node(PolicyNode {
-            id: "input-1".to_string(), label: "Input".to_string(),
-            node_type: NodeType::Input, params: HashMap::new(),
-            position_x: 0.0, position_y: 0.0, description: "".to_string(),
+            id: "input-1".to_string(),
+            label: "Input".to_string(),
+            node_type: NodeType::Input,
+            params: HashMap::new(),
+            position_x: 0.0,
+            position_y: 0.0,
+            description: "".to_string(),
         });
         graph.add_node(PolicyNode {
-            id: "mult-1".to_string(), label: "Multiplier".to_string(),
+            id: "mult-1".to_string(),
+            label: "Multiplier".to_string(),
             node_type: NodeType::Multiplier,
             params: HashMap::from([("multiplier".to_string(), NodeParam::Float(1.10))]),
-            position_x: 100.0, position_y: 0.0, description: "".to_string(),
+            position_x: 100.0,
+            position_y: 0.0,
+            description: "".to_string(),
         });
         graph.add_node(PolicyNode {
-            id: "output-1".to_string(), label: "Output".to_string(),
-            node_type: NodeType::Output, params: HashMap::new(),
-            position_x: 200.0, position_y: 0.0, description: "".to_string(),
+            id: "output-1".to_string(),
+            label: "Output".to_string(),
+            node_type: NodeType::Output,
+            params: HashMap::new(),
+            position_x: 200.0,
+            position_y: 0.0,
+            description: "".to_string(),
         });
         graph.add_edge(PolicyEdge {
-            id: "e1".to_string(), source: "input-1".to_string(), target: "mult-1".to_string(),
-            label: None, weight: 1.0,
+            id: "e1".to_string(),
+            source: "input-1".to_string(),
+            target: "mult-1".to_string(),
+            label: None,
+            weight: 1.0,
         });
         graph.add_edge(PolicyEdge {
-            id: "e2".to_string(), source: "mult-1".to_string(), target: "output-1".to_string(),
-            label: None, weight: 1.0,
+            id: "e2".to_string(),
+            source: "mult-1".to_string(),
+            target: "output-1".to_string(),
+            label: None,
+            weight: 1.0,
         });
         graph
     }
@@ -333,8 +348,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = write_compiled_policy(&compiled, dir.path()).unwrap();
         assert!(path.ends_with(".wasm"));
-        assert!(dir.path().join(format!("{}.wasm", compiled.graph_id)).exists());
-        assert!(dir.path().join(format!("{}.meta.json", compiled.graph_id)).exists());
+        assert!(dir
+            .path()
+            .join(format!("{}.wasm", compiled.graph_id))
+            .exists());
+        assert!(dir
+            .path()
+            .join(format!("{}.meta.json", compiled.graph_id))
+            .exists());
     }
 
     #[test]

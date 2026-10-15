@@ -9,8 +9,8 @@
 ///   3. Upload raw evidence to configured storage backend
 ///   4. Return content-addressed pointer
 use chrononode_core::{
-    policy::{PolicyGraph, PolicyManifest, ValidationReport, serialize_policy_graph},
-    Result, CoreError,
+    policy::{serialize_policy_graph, PolicyGraph, PolicyManifest, ValidationReport},
+    CoreError, Result,
 };
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -108,10 +108,15 @@ pub async fn archive_policy(
         Err(e) => e,
     };
 
-    let max_depth = graph.nodes.iter().map(|n| {
-        let outgoing = graph.edges.iter().filter(|e| e.source == n.id).count();
-        outgoing
-    }).max().unwrap_or(0);
+    let max_depth = graph
+        .nodes
+        .iter()
+        .map(|n| {
+            let outgoing = graph.edges.iter().filter(|e| e.source == n.id).count();
+            outgoing
+        })
+        .max()
+        .unwrap_or(0);
 
     let manifest = PolicyManifest {
         graph: graph.clone(),
@@ -197,18 +202,29 @@ mod tests {
     fn sample_graph() -> PolicyGraph {
         let mut graph = PolicyGraph::new("test-policy".to_string(), "Test Policy".to_string());
         graph.add_node(PolicyNode {
-            id: "in".to_string(), label: "Input".to_string(),
-            node_type: NodeType::Input, params: HashMap::new(),
-            position_x: 0.0, position_y: 0.0, description: "".to_string(),
+            id: "in".to_string(),
+            label: "Input".to_string(),
+            node_type: NodeType::Input,
+            params: HashMap::new(),
+            position_x: 0.0,
+            position_y: 0.0,
+            description: "".to_string(),
         });
         graph.add_node(PolicyNode {
-            id: "out".to_string(), label: "Output".to_string(),
-            node_type: NodeType::Output, params: HashMap::new(),
-            position_x: 100.0, position_y: 0.0, description: "".to_string(),
+            id: "out".to_string(),
+            label: "Output".to_string(),
+            node_type: NodeType::Output,
+            params: HashMap::new(),
+            position_x: 100.0,
+            position_y: 0.0,
+            description: "".to_string(),
         });
         graph.add_edge(PolicyEdge {
-            id: "e1".to_string(), source: "in".to_string(), target: "out".to_string(),
-            label: None, weight: 1.0,
+            id: "e1".to_string(),
+            source: "in".to_string(),
+            target: "out".to_string(),
+            label: None,
+            weight: 1.0,
         });
         graph
     }
@@ -219,10 +235,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let backend = LocalFsArchive::new(dir.path().to_string_lossy().to_string());
 
-        let manifest = archive_policy(&graph, b"fake_wasm_bytes", &backend).await.unwrap();
+        let manifest = archive_policy(&graph, b"fake_wasm_bytes", &backend)
+            .await
+            .unwrap();
         assert!(manifest.archive_storage_pointer.contains("test-policy"));
 
-        let retrieved = retrieve_policy_manifest(&manifest.archive_storage_pointer, &backend).await.unwrap();
+        let retrieved = retrieve_policy_manifest(&manifest.archive_storage_pointer, &backend)
+            .await
+            .unwrap();
         assert_eq!(retrieved.graph.id, graph.id);
         assert_eq!(retrieved.graph.name, graph.name);
     }

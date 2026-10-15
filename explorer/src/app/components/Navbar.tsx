@@ -20,9 +20,6 @@ export default function Navbar() {
   
   const [selectedChain, setSelectedChain] = useState('bitcoin-light');
   const [searchQuery, setSearchQuery] = useState('');
-  const [walletConnected, setWalletConnected] = useState(false);
-  const [walletAddress, setWalletAddress] = useState('');
-  const [showWalletModal, setShowWalletModal] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
   const [chains, setChains] = useState<ChainInfo[]>([]);
 
@@ -38,15 +35,6 @@ export default function Navbar() {
     }
   }, [params?.chainId]);
 
-  // Read wallet state from localStorage
-  useEffect(() => {
-    const savedConnected = localStorage.getItem('wallet_connected') === 'true';
-    const savedAddress = localStorage.getItem('wallet_address') || '';
-    if (savedConnected && savedAddress) {
-      setWalletConnected(true);
-      setWalletAddress(savedAddress);
-    }
-  }, []);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,27 +67,6 @@ export default function Navbar() {
     setSearchQuery('');
   };
 
-  const connectWallet = (type: string) => {
-    const mockAddresses: Record<string, string> = {
-      metamask: '0x71C56X917088d3745f3F4F19C8b8F1041BC73a9f',
-      coinbase: '0x99655C3B1b8F1041BC71C56X917088d3745f3F4F',
-      chrono: 'chrono1x71c56x917088d3745f3f4f19c8b8f1041bc73a9f'
-    };
-    
-    const address = mockAddresses[type] || '0x71C56X917088d3745f3F4F19C8b8F1041BC73a9f';
-    setWalletConnected(true);
-    setWalletAddress(address);
-    localStorage.setItem('wallet_connected', 'true');
-    localStorage.setItem('wallet_address', address);
-    setShowWalletModal(false);
-  };
-
-  const disconnectWallet = () => {
-    setWalletConnected(false);
-    setWalletAddress('');
-    localStorage.removeItem('wallet_connected');
-    localStorage.removeItem('wallet_address');
-  };
 
   return (
     <>
@@ -177,80 +144,21 @@ export default function Navbar() {
             </div>
           </form>
 
-          {/* Wallet Connect Button */}
+          {/* Link to Resurgence for staking/claims */}
           <div style={styles.actions}>
-            {walletConnected ? (
-              <div style={styles.walletDisplay}>
-                <span style={styles.walletDot}></span>
-                <span style={styles.walletText} className="code-font">
-                  {walletAddress.slice(0, 6)}...{walletAddress.slice(-4)}
-                </span>
-                <button onClick={disconnectWallet} style={styles.disconnectBtn} title="Disconnect">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-                    <polyline points="16 17 21 12 16 7"></polyline>
-                    <line x1="21" y1="12" x2="9" y2="12"></line>
-                  </svg>
-                </button>
-              </div>
-            ) : (
-              <button onClick={() => setShowWalletModal(true)} className="glow-btn" style={styles.connectBtn}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="2" y="4" width="20" height="16" rx="2" ry="2"></rect>
-                  <line x1="12" y1="10" x2="12" y2="10"></line>
-                  <path d="M16 8h-4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h4"></path>
-                </svg>
-                Connect Wallet
-              </button>
-            )}
+            <a
+              href="https://resurge.baals.network"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="glow-btn"
+              style={styles.connectBtn}
+            >
+              Resurgence ↗
+            </a>
           </div>
         </div>
       </nav>
 
-      {/* Wallet Connection Modal */}
-      {showWalletModal && (
-        <div style={styles.modalOverlay} onClick={() => setShowWalletModal(false)}>
-          <div style={styles.modalContent} className="glass-panel" onClick={(e) => e.stopPropagation()}>
-            <div style={styles.modalHeader}>
-              <h3>Connect a Wallet</h3>
-              <button style={styles.closeBtn} onClick={() => setShowWalletModal(false)}>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="18" y1="6" x2="6" y2="18"></line>
-                  <line x1="6" y1="6" x2="18" y2="18"></line>
-                </svg>
-              </button>
-            </div>
-            
-            <p style={styles.modalSubtitle}>Select your preferred wallet network to interact with ChronoNode.</p>
-            
-            <div style={styles.walletList}>
-              <button style={styles.walletItem} onClick={() => connectWallet('metamask')}>
-                <span style={styles.walletIcon}>🦊</span>
-                <div style={styles.walletMeta}>
-                  <span style={styles.walletName}>MetaMask</span>
-                  <span style={styles.walletDesc}>Connect to Ethereum, EVM compatible chains</span>
-                </div>
-              </button>
-              
-              <button style={styles.walletItem} onClick={() => connectWallet('coinbase')}>
-                <span style={styles.walletIcon}>🛡️</span>
-                <div style={styles.walletMeta}>
-                  <span style={styles.walletName}>Coinbase Wallet</span>
-                  <span style={styles.walletDesc}>Secure decentralized wallet app</span>
-                </div>
-              </button>
-              
-              <button style={styles.walletItem} onClick={() => connectWallet('chrono')}>
-                <span style={styles.walletIcon}>⚡</span>
-                <div style={styles.walletMeta}>
-                  <span style={styles.walletName}>ChronoWallet</span>
-                  <span style={styles.walletDesc}>Optimized native multi-chain adapter wallet</span>
-                </div>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </>
   );
 }
@@ -397,112 +305,6 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '8px 16px',
     fontSize: '14px',
     borderRadius: '10px',
-  },
-  walletDisplay: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '10px',
-    backgroundColor: 'rgba(255, 255, 255, 0.04)',
-    border: '1px solid var(--border-color)',
-    padding: '8px 14px',
-    borderRadius: '10px',
-  },
-  walletDot: {
-    width: '8px',
-    height: '8px',
-    borderRadius: '50%',
-    backgroundColor: 'var(--accent-green)',
-    boxShadow: '0 0 8px var(--accent-green)',
-  },
-  walletText: {
-    fontSize: '14px',
-    color: 'var(--text-primary)',
-    fontWeight: 500,
-  },
-  disconnectBtn: {
-    background: 'transparent',
-    border: 'none',
-    color: 'var(--text-muted)',
-    cursor: 'pointer',
-    padding: '2px',
-    display: 'flex',
-    alignItems: 'center',
-    transition: 'all 0.2s ease',
-  },
-  modalOverlay: {
-    position: 'fixed',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(0, 0, 0, 0.75)',
-    backdropFilter: 'blur(4px)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 1000,
-  },
-  modalContent: {
-    width: '100%',
-    maxWidth: '440px',
-    backgroundColor: '#0d111d',
-    padding: '24px',
-    borderRadius: '16px',
-    position: 'relative',
-    boxShadow: '0 20px 40px rgba(0, 0, 0, 0.6)',
-  },
-  modalHeader: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: '10px',
-  },
-  modalSubtitle: {
-    color: 'var(--text-secondary)',
-    fontSize: '14px',
-    marginBottom: '20px',
-  },
-  closeBtn: {
-    background: 'transparent',
-    border: 'none',
-    color: 'var(--text-secondary)',
-    cursor: 'pointer',
-    padding: '4px',
-  },
-  walletList: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '12px',
-  },
-  walletItem: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '16px',
-    backgroundColor: 'rgba(255, 255, 255, 0.03)',
-    border: '1px solid var(--border-color)',
-    borderRadius: '12px',
-    padding: '14px',
-    cursor: 'pointer',
-    textAlign: 'left',
-    transition: 'all 0.2s ease',
-    width: '100%',
-  },
-  walletIcon: {
-    fontSize: '28px',
-  },
-  walletMeta: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '2px',
-  },
-  walletName: {
-    fontWeight: 600,
-    color: 'var(--text-primary)',
-    fontSize: '15px',
-  },
-  walletDesc: {
-    fontSize: '12px',
-    color: 'var(--text-muted)',
   },
   navLinks: {
     display: 'flex',

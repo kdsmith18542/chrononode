@@ -8,7 +8,7 @@ use super::cache::CacheLayer;
 pub struct ArchivePipeline {
     pub adapter: Arc<tokio::sync::RwLock<Arc<dyn ChainAdapter>>>,
     pub storage: Arc<dyn StorageBackend>,
-    pub index: Box<dyn IndexBackend>,
+    pub index: Arc<dyn IndexBackend>,
     pub cache: CacheLayer,
     pub config: chrononode_core::CoreConfig,
 }
@@ -22,7 +22,7 @@ impl ArchivePipeline {
         Self {
             adapter: Arc::new(tokio::sync::RwLock::new(adapter)),
             storage,
-            index,
+            index: Arc::from(index),
             cache: CacheLayer::default(),
             config: chrononode_core::CoreConfig::default(),
         }
@@ -37,7 +37,7 @@ impl ArchivePipeline {
         Self {
             adapter: Arc::new(tokio::sync::RwLock::new(adapter)),
             storage,
-            index,
+            index: Arc::from(index),
             cache: CacheLayer::default(),
             config,
         }
@@ -52,7 +52,7 @@ impl ArchivePipeline {
         Self {
             adapter: Arc::new(tokio::sync::RwLock::new(adapter)),
             storage,
-            index,
+            index: Arc::from(index),
             cache,
             config: chrononode_core::CoreConfig::default(),
         }

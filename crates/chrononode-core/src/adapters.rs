@@ -89,7 +89,9 @@ impl ChainEvidenceAdapter for PublicRpcAdapter {
     }
 
     async fn latest_height(&self) -> Result<u64> {
-        let result = self.rpc_call("eth_blockNumber", serde_json::json!([])).await?;
+        let result = self
+            .rpc_call("eth_blockNumber", serde_json::json!([]))
+            .await?;
         let hex_str = result
             .as_str()
             .ok_or_else(|| CoreError::Adapter("blockNumber not a string".into()))?;
@@ -141,10 +143,7 @@ impl ChainEvidenceAdapter for PublicRpcAdapter {
         min_amount: Option<u128>,
     ) -> Result<TransferEvidence> {
         let tx = self
-            .rpc_call(
-                "eth_getTransactionByHash",
-                serde_json::json!([tx_hash]),
-            )
+            .rpc_call("eth_getTransactionByHash", serde_json::json!([tx_hash]))
             .await?;
 
         if tx.is_null() {
@@ -283,7 +282,12 @@ impl OfficialExplorerAdapter {
         }
     }
 
-    async fn api_get(&self, module: &str, action: &str, params: &[(&str, &str)]) -> Result<serde_json::Value> {
+    async fn api_get(
+        &self,
+        module: &str,
+        action: &str,
+        params: &[(&str, &str)],
+    ) -> Result<serde_json::Value> {
         let mut url = format!(
             "{}/api?module={}&action={}",
             self.endpoint.base_url, module, action
@@ -319,7 +323,10 @@ impl OfficialExplorerAdapter {
         if result.get("status").and_then(|v| v.as_str()) == Some("0") {
             return Err(CoreError::Adapter(format!(
                 "Explorer API error: {}",
-                result.get("message").and_then(|v| v.as_str()).unwrap_or("unknown")
+                result
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown")
             )));
         }
 
@@ -371,18 +378,21 @@ impl ChainEvidenceAdapter for OfficialExplorerAdapter {
 
         let txs = tx_list.get("result").and_then(|v| v.as_array());
 
-        let (last_seen_tx, last_seen_block, last_seen_timestamp) = match txs.and_then(|arr| arr.first()) {
-            Some(tx) => (
-                tx.get("hash").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                tx.get("blockNumber")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| u64::from_str_radix(s, 16).ok()),
-                tx.get("timeStamp")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| s.parse::<u64>().ok()),
-            ),
-            None => (None, None, None),
-        };
+        let (last_seen_tx, last_seen_block, last_seen_timestamp) =
+            match txs.and_then(|arr| arr.first()) {
+                Some(tx) => (
+                    tx.get("hash")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    tx.get("blockNumber")
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| u64::from_str_radix(s, 16).ok()),
+                    tx.get("timeStamp")
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| s.parse::<u64>().ok()),
+                ),
+                None => (None, None, None),
+            };
 
         let dormancy_blocks = match last_seen_block {
             Some(b) => current_height.saturating_sub(b),
@@ -521,12 +531,15 @@ impl ChainEvidenceAdapter for OfficialExplorerAdapter {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
-            dormancy_seconds: activity.last_seen_timestamp.map(|ts| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs().saturating_sub(ts))
-                    .unwrap_or(0)
-            }).unwrap_or(0),
+            dormancy_seconds: activity
+                .last_seen_timestamp
+                .map(|ts| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs().saturating_sub(ts))
+                        .unwrap_or(0)
+                })
+                .unwrap_or(0),
             confidence_tier,
             confidence_score,
             evidence_hash,
@@ -612,10 +625,17 @@ impl ChainEvidenceAdapter for MultiSourceAdapter {
             return Err(CoreError::Adapter("all sources failed".into()));
         }
 
-        let current_height = activities.iter().map(|a| a.current_height).max().unwrap_or(0);
+        let current_height = activities
+            .iter()
+            .map(|a| a.current_height)
+            .max()
+            .unwrap_or(0);
         let last_seen_block = activities.iter().filter_map(|a| a.last_seen_block).max();
         let last_seen_tx = activities.iter().find_map(|a| a.last_seen_tx.clone());
-        let last_seen_timestamp = activities.iter().filter_map(|a| a.last_seen_timestamp).max();
+        let last_seen_timestamp = activities
+            .iter()
+            .filter_map(|a| a.last_seen_timestamp)
+            .max();
 
         let dormancy_blocks = match last_seen_block {
             Some(b) => current_height.saturating_sub(b),

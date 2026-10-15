@@ -186,14 +186,8 @@ impl TransferWatcher {
                 continue;
             }
 
-            let sender = tx
-                .get("sender")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let recipient = tx
-                .get("recipient")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let sender = tx.get("sender").and_then(|v| v.as_str()).unwrap_or("");
+            let recipient = tx.get("recipient").and_then(|v| v.as_str()).unwrap_or("");
             let amount: u128 = match tx.get("amount") {
                 Some(serde_json::Value::String(s)) => s.parse().unwrap_or(0),
                 Some(serde_json::Value::Number(n)) => n.as_u64().map(|v| v as u128).unwrap_or(0),
@@ -212,10 +206,7 @@ impl TransferWatcher {
     }
 
     /// Build transfer evidence for a detected transfer.
-    pub async fn build_evidence(
-        &self,
-        detected: &DetectedTransfer,
-    ) -> Result<TransferEvidence> {
+    pub async fn build_evidence(&self, detected: &DetectedTransfer) -> Result<TransferEvidence> {
         Ok(TransferEvidence {
             tx_hash: detected.tx_hash.clone(),
             from_address: detected.source_address.clone(),

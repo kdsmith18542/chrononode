@@ -44,6 +44,12 @@ impl BaalsSubmitter {
         let address = &proof.address;
         let dormant_since = proof.dormant_since_block;
 
+        if !proof.meets_dormancy_threshold() {
+            return Err(chrononode_core::CoreError::Adapter(
+                "dormancy threshold not satisfied".to_string(),
+            ));
+        }
+
         if index
             .attestation_exists(chain_id, address, dormant_since)
             .await?

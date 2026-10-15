@@ -24,6 +24,7 @@ fn make_submitter_config(api_url: &str, key_path: Option<&str>) -> CoreConfig {
             evm_private_key: None,
             evm_chain_id: None,
         },
+        zkvm: Default::default(),
     }
 }
 

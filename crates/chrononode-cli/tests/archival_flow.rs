@@ -135,6 +135,7 @@ async fn test_archival_pruning() {
         compression: true,
         dormancy: Default::default(),
         attestation: Default::default(),
+        zkvm: Default::default(),
     };
 
     let pipeline = ArchivePipeline::with_config(adapter, storage, Box::new(index), config);

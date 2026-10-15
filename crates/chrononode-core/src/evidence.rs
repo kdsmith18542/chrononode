@@ -1,4 +1,7 @@
-use crate::chain::{ChainAdapter, ChainEvidenceAdapter, TransferEvidence, AddressActivity, DormancyEvidenceRequest, DormancyEvidence};
+use crate::chain::{
+    AddressActivity, ChainAdapter, ChainEvidenceAdapter, DormancyEvidence, DormancyEvidenceRequest,
+    TransferEvidence,
+};
 use crate::dormancy::EvidenceSourceType;
 use crate::Result;
 use async_trait::async_trait;
@@ -12,6 +15,66 @@ pub trait TxLookupBackend: Send + Sync {
         chain_id: &str,
         tx_hash_hex: &str,
     ) -> Result<Option<serde_json::Value>>;
+
+    /// Most recent recorded activity for an address, matched against any
+    /// of `address_keys` (raw string + hex encodings, see
+    /// [`address_index_keys`]). Searches the activity log first, then the
+    /// transaction index.
+    async fn get_address_last_seen(
+        &self,
+        chain_id: &str,
+        address_keys: &[String],
+    ) -> Result<Option<LastSeen>>;
+}
+
+/// Last-seen activity record for an address.
+#[derive(Debug, Clone)]
+pub struct LastSeen {
+    pub block_height: u64,
+    pub tx_hash: String,
+    pub timestamp: Option<u64>,
+}
+
+/// Candidate index keys for an address. Adapters encode addresses into
+/// `ChronoTx` bytes differently (UTF-8 strings for luckylode/bitcoin-like
+/// chains, raw hex for EVM/app-ledger chains), and the index stores
+/// `hex(bytes)` in lowercase while the watch list stores the raw string.
+/// This returns every plausible encoding — including the UTF-8 string of a
+/// hex-decodable key — so lookups work in both directions regardless of the
+/// source chain's convention.
+pub fn address_index_keys(address: &str) -> Vec<String> {
+    let trimmed = address.trim();
+    let stripped = trimmed.trim_start_matches("0x");
+    let mut keys = vec![
+        trimmed.to_string(),
+        trimmed.to_lowercase(),
+        hex::encode(trimmed.as_bytes()),
+        hex::encode(trimmed.to_lowercase().as_bytes()),
+        hex::encode(stripped.as_bytes()),
+    ];
+    if stripped.len().is_multiple_of(2) {
+        if let Ok(bytes) = hex::decode(stripped) {
+            // Canonical lowercase hex plus 0x/case variants: hex-address
+            // chains treat hex case as insignificant (base58 strings never
+            // reach here — they fail hex::decode).
+            let canon = hex::encode(&bytes);
+            keys.push(canon.clone());
+            keys.push(canon.to_uppercase());
+            keys.push(format!("0x{}", canon));
+            keys.push(format!("0x{}", canon.to_uppercase()));
+            // Inverse direction: a hex key may need to match a watch-list
+            // entry stored as the raw UTF-8 string.
+            if let Ok(s) = String::from_utf8(bytes) {
+                if !s.is_empty() {
+                    keys.push(s.clone());
+                    keys.push(s.to_lowercase());
+                }
+            }
+        }
+    }
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 pub struct DefaultChainEvidenceAdapter {
@@ -107,7 +170,10 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
         };
 
         let from_address_hex = tx_val.get("sender").and_then(|v| v.as_str()).unwrap_or("");
-        let to_address_hex = tx_val.get("recipient").and_then(|v| v.as_str()).unwrap_or("");
+        let to_address_hex = tx_val
+            .get("recipient")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
 
         let amount: u128 = match tx_val.get("amount") {
             Some(serde_json::Value::String(s)) => s.parse().unwrap_or(0),
@@ -115,7 +181,10 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
             _ => 0,
         };
 
-        let block_height = tx_val.get("block_height").and_then(|v| v.as_u64()).unwrap_or(0);
+        let block_height = tx_val
+            .get("block_height")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
 
         // Decode from_address_hex back to string for the return struct if it's utf8
         let from_address = if let Ok(bytes) = hex::decode(from_address_hex) {
@@ -158,24 +227,17 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
         })
     }
 
-    async fn get_address_activity(
-        &self,
-        address: &str,
-    ) -> Result<AddressActivity> {
+    async fn get_address_activity(&self, address: &str) -> Result<AddressActivity> {
         let current_height = self.adapter.latest_height().await?;
-        let address_hex = hex::encode(address.as_bytes());
+        let keys = address_index_keys(address);
 
-        let tx_opt = self
+        let last_seen = self
             .tx_lookup
-            .get_transaction_by_hash(&self.chain_id, &address_hex)
+            .get_address_last_seen(&self.chain_id, &keys)
             .await?;
 
-        let (last_seen_tx, last_seen_block, last_seen_timestamp) = match tx_opt {
-            Some(tx) => (
-                tx.get("tx_hash").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                tx.get("block_height").and_then(|v| v.as_u64()),
-                tx.get("timestamp").and_then(|v| v.as_u64()),
-            ),
+        let (last_seen_tx, last_seen_block, last_seen_timestamp) = match last_seen {
+            Some(ls) => (Some(ls.tx_hash), Some(ls.block_height), ls.timestamp),
             None => (None, None, None),
         };
 
@@ -216,7 +278,10 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
             .await?;
 
         let expected_pubkey = match pubkey_opt {
-            Some(tx) => tx.get("pubkey").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            Some(tx) => tx
+                .get("pubkey")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
             None => None,
         };
 
@@ -236,7 +301,9 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
         let mut sig_arr = [0u8; 64];
         sig_arr.copy_from_slice(&sig_bytes);
 
-        Ok(crate::signing::verify_signature(&pk_arr, &sig_arr, msg_bytes))
+        Ok(crate::signing::verify_signature(
+            &pk_arr, &sig_arr, msg_bytes,
+        ))
     }
 
     async fn build_dormancy_evidence(
@@ -257,10 +324,12 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
 
         let dormancy_seconds = activity
             .last_seen_timestamp
-            .map(|ts| std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs().saturating_sub(ts))
-                .unwrap_or(0))
+            .map(|ts| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs().saturating_sub(ts))
+                    .unwrap_or(0)
+            })
             .unwrap_or(0);
 
         let confidence_tier = match self.source_type {
@@ -288,7 +357,11 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
         let evidence_hash = format!(
             "0x{}",
             hex::encode(sha2::Sha256::digest(
-                format!("{}:{}:{}:{}", self.chain_id, request.address, current_height, dormancy_seconds).as_bytes()
+                format!(
+                    "{}:{}:{}:{}",
+                    self.chain_id, request.address, current_height, dormancy_seconds
+                )
+                .as_bytes()
             ))
         );
 
@@ -319,10 +392,7 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
         })
     }
 
-    async fn verify_evidence(
-        &self,
-        evidence: &DormancyEvidence,
-    ) -> Result<bool> {
+    async fn verify_evidence(&self, evidence: &DormancyEvidence) -> Result<bool> {
         if evidence.chain_id != self.chain_id {
             return Ok(false);
         }
@@ -334,7 +404,14 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
         let expected_hash = format!(
             "0x{}",
             hex::encode(sha2::Sha256::digest(
-                format!("{}:{}:{}:{}", evidence.chain_id, evidence.source_address_hash, evidence.current_height, evidence.dormancy_seconds).as_bytes()
+                format!(
+                    "{}:{}:{}:{}",
+                    evidence.chain_id,
+                    evidence.source_address_hash,
+                    evidence.current_height,
+                    evidence.dormancy_seconds
+                )
+                .as_bytes()
             ))
         );
 
@@ -343,11 +420,13 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
         }
 
         if !evidence.attester_pubkey.is_empty() && !evidence.attester_signature.is_empty() {
-            let sig_bytes = match hex::decode(evidence.attester_signature.trim_start_matches("0x")) {
+            let sig_bytes = match hex::decode(evidence.attester_signature.trim_start_matches("0x"))
+            {
                 Ok(b) => b,
                 Err(_) => return Ok(false),
             };
-            let pubkey_bytes = match hex::decode(evidence.attester_pubkey.trim_start_matches("0x")) {
+            let pubkey_bytes = match hex::decode(evidence.attester_pubkey.trim_start_matches("0x"))
+            {
                 Ok(b) => b,
                 Err(_) => return Ok(false),
             };
@@ -363,7 +442,10 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
 
             let message = format!(
                 "{}:{}:{}:{}",
-                evidence.chain_id, evidence.source_address_hash, evidence.current_height, evidence.dormancy_seconds
+                evidence.chain_id,
+                evidence.source_address_hash,
+                evidence.current_height,
+                evidence.dormancy_seconds
             );
 
             if !crate::signing::verify_signature(&pk_arr, &sig_arr, message.as_bytes()) {
@@ -378,8 +460,8 @@ impl ChainEvidenceAdapter for DefaultChainEvidenceAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chain::BlockModel;
     use crate::block::ChronoBlock;
+    use crate::chain::BlockModel;
 
     struct MockChainAdapter {
         chain_id: String,
@@ -420,12 +502,45 @@ mod tests {
         ) -> Result<Option<serde_json::Value>> {
             Ok(self.txs.get(tx_hash_hex).cloned())
         }
+
+        async fn get_address_last_seen(
+            &self,
+            _chain_id: &str,
+            address_keys: &[String],
+        ) -> Result<Option<LastSeen>> {
+            let mut best: Option<LastSeen> = None;
+            for (hash, tx) in &self.txs {
+                let sender = tx.get("sender").and_then(|v| v.as_str()).unwrap_or("");
+                let recipient = tx.get("recipient").and_then(|v| v.as_str()).unwrap_or("");
+                if !address_keys
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(sender) || k.eq_ignore_ascii_case(recipient))
+                {
+                    continue;
+                }
+                let height = tx.get("block_height").and_then(|v| v.as_u64()).unwrap_or(0);
+                if best
+                    .as_ref()
+                    .map(|b| height > b.block_height)
+                    .unwrap_or(true)
+                {
+                    best = Some(LastSeen {
+                        block_height: height,
+                        tx_hash: hash.clone(),
+                        timestamp: tx.get("timestamp").and_then(|v| v.as_u64()),
+                    });
+                }
+            }
+            Ok(best)
+        }
     }
 
     #[tokio::test]
     async fn test_verify_transfer_claim() {
         let chain_id = "bitcoin".to_string();
-        let adapter = Arc::new(MockChainAdapter { chain_id: chain_id.clone() });
+        let adapter = Arc::new(MockChainAdapter {
+            chain_id: chain_id.clone(),
+        });
 
         let mut txs = std::collections::HashMap::new();
         let recipient_str = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
@@ -463,14 +578,24 @@ mod tests {
 
         // Test mismatched sender
         let res_wrong_sender = evidence_adapter
-            .verify_transfer_claim("tx123", Some("wrong_sender"), recipient_str, Some(100000000))
+            .verify_transfer_claim(
+                "tx123",
+                Some("wrong_sender"),
+                recipient_str,
+                Some(100000000),
+            )
             .await
             .unwrap();
         assert!(!res_wrong_sender.verified);
 
         // Test mismatched recipient
         let res_wrong_recipient = evidence_adapter
-            .verify_transfer_claim("tx123", Some(sender_str), "wrong_recipient", Some(100000000))
+            .verify_transfer_claim(
+                "tx123",
+                Some(sender_str),
+                "wrong_recipient",
+                Some(100000000),
+            )
             .await
             .unwrap();
         assert!(!res_wrong_recipient.verified);

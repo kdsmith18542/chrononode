@@ -69,6 +69,17 @@ api_url = "https://api.blockcypher.com"
 # rpc_api_key = "your-api-key"
 # rpc_api_key_header = "x-api-key"
 
+[adapters.luckylode]
+# verusd-family JSON-RPC endpoint (EmberHash / Lucky Lode)
+rpc_url = "http://127.0.0.1:18888"
+# Optional basic auth (or CHRONONODE_LUCKYLODE_RPC_USERNAME / _PASSWORD)
+# rpc_username = "user"
+# rpc_password = "pass"
+# Emit game events (jackpot / Lucky Pot) as ChronoEvents — requires
+# getjackpotinfo for per-height pot accounting; nodes without it degrade
+# to header-only jackpot events. Default: true
+# game_events = true
+
 # --- Dormancy Detection (Phase 3) ---
 [dormancy]
 # Default threshold in blocks before an address is considered dormant
@@ -106,3 +117,13 @@ auto_submit = true
 
 # Gas limit for EVM dormancy proof submission (default: 1_000_000)
 # evm_gas_limit = 1_000_000
+
+# --- SP1 zkVM Proofs (pre-production, feature-gated) ---
+[zkvm]
+# Path to the SP1 guest ELF (built with `cargo prove build` in
+# crates/chrononode-zkvm-program). CHRONONODE_SP1_ELF env var overrides.
+# sp1_elf_path = "/etc/chrononode/chrononode-zkvm-program"
+
+# Route proof generation/verification through mock mode without the
+# prover (local testing only — never set in production)
+# use_mock_verifier = false
