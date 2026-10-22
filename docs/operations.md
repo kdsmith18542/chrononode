@@ -55,8 +55,10 @@ or with Pinata instead of a local node (`CHRONONODE_STORAGE_BACKEND=pinata` +
   everything and re-verify against Merkle checkpoints.
 - Reorg/repair flows re-pin rather than rewrite local files.
 
-Use `backend = "fallback"` (primary `local_fs` + secondary `ipfs`) when migrating
-an existing archive off local disk.
+Use `CHRONONODE_STORAGE_BACKEND=fallback` (primary `local_fs` + secondary `ipfs`)
+when migrating an existing archive off local disk. The secondary can be switched
+with `CHRONONODE_FALLBACK_SECONDARY=pinata`. Writes land on the primary and are
+mirrored to the secondary; reads fall through to the secondary on a primary miss.
 
 ## Systemd (single VPS)
 
@@ -85,11 +87,22 @@ sudo chmod 0640 /etc/chrononode/chrononode.env
 # 4) Install units
 sudo cp deploy/systemd/chrononode-ingest@.service /etc/systemd/system/
 sudo cp deploy/systemd/chrononode-api@.service /etc/systemd/system/
+sudo cp deploy/systemd/chrononode-anchor@.service /etc/systemd/system/
+sudo cp deploy/systemd/chrononode-anchor@.timer /etc/systemd/system/
+sudo cp deploy/systemd/chrononode-dormancy-scan@.service /etc/systemd/system/
+sudo cp deploy/systemd/chrononode-dormancy-scan@.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 
 # 5) Start chain instance (mock example)
 sudo systemctl enable --now chrononode-ingest@mock.service
 sudo systemctl enable --now chrononode-api@mock.service
+```
+
+Weekly Arweave anchoring and the 6-hourly dormancy scan are enabled with timers:
+
+```bash
+sudo systemctl enable --now chrononode-anchor@mock.timer
+sudo systemctl enable --now chrononode-dormancy-scan@mock.timer
 ```
 
 For a real chain, replace `mock` with `baals` (or another adapter ID).
@@ -157,7 +170,19 @@ CHRONONODE_PINATA_GATEWAY_BASE=https://gateway.pinata.cloud
 
 # API auth (optional)
 CHRONONODE_API_KEY=...
+
+# Fallback storage: secondary backend (ipfs by default)
+CHRONONODE_FALLBACK_SECONDARY=ipfs
+
+# Operator ed25519 key (hex) — overrides the key in the data directory
+CHRONONODE_OPERATOR_KEY=...
 ```
+
+The same settings can live in `config.toml` next to the operator key
+(`$CHRONONODE_DATA_DIR/config.toml`); the CLI flag wins over the environment
+variable, which wins over the config file. See
+`config/chrononode.toml.example` for the full set of keys — every key in that
+file is read by the binary.
 
 ## Monitoring
 

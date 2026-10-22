@@ -111,9 +111,9 @@ pub enum Commands {
 
     /// Start the HTTP API server
     Serve {
-        /// Port to listen on
-        #[arg(long, default_value_t = 8080)]
-        port: u16,
+        /// Port to listen on (default: 8080, or `[api] port` in config.toml)
+        #[arg(long)]
+        port: Option<u16>,
 
         /// Default chain served by this node (mock, baals, bitcoin, ethereum)
         #[arg(long, default_value = "mock")]
@@ -123,9 +123,10 @@ pub enum Commands {
         #[arg(long)]
         api_key: Option<String>,
 
-        /// Rate limit (requests per second)
-        #[arg(long, default_value_t = 100)]
-        rate_limit: u64,
+        /// Rate limit (requests per second; default: 100, or
+        /// `[api.rate_limiting] requests_per_second` in config.toml)
+        #[arg(long)]
+        rate_limit: Option<u64>,
 
         /// Index backend to use (sqlite, postgres, mongodb, scylla)
         #[arg(long)]

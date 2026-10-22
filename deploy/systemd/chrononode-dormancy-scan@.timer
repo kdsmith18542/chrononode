@@ -1,0 +1,11 @@
+[Unit]
+Description=ChronoNode Dormancy Scan Timer for %i
+Documentation=https://github.com/chrononode/chrononode
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

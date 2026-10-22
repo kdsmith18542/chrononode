@@ -141,7 +141,12 @@ async fn fetch_block_emits_game_events_from_node_state() {
                 "drought": 37,
                 "potdivisor": 1000,
                 "potdrought": 4320,
-                "jackpotdivisor": 100
+                "jackpotdivisor": 100,
+                "faucet": 1_000_000,
+                "prize": 2_000_000,
+                "prizeclaimepoch": 5,
+                "prizeclaimamount": 500_000,
+                "dev": 3_000_000
             }, "error": null, "id": "chrononode" })
             .to_string(),
         )
@@ -156,6 +161,9 @@ async fn fetch_block_emits_game_events_from_node_state() {
     assert_eq!(extra["game"]["pot_event"], false);
     assert_eq!(extra["game_state"]["drought"], 37);
     assert_eq!(extra["game_state"]["pot"], 4_800_000_000u64);
+    assert_eq!(extra["game_state"]["prize"], 2_000_000u64);
+    assert_eq!(extra["game_state"]["faucet"], 1_000_000u64);
+    assert_eq!(extra["game_state"]["dev"], 3_000_000u64);
     let event_types: Vec<&str> = block.events.iter().map(|e| e.event_type.as_str()).collect();
     assert_eq!(event_types, vec!["jackpot"]);
     assert_eq!(block.events[0].emitter, b"RAddrFinder".to_vec());

@@ -36,7 +36,8 @@ cargo build --release --workspace
 
 ### Storage Backend Selection
 
-ChronoNode uses `local_fs` by default. You can switch to IPFS or Pinata with environment variables:
+ChronoNode uses `local_fs` by default. You can switch backend with
+`CHRONONODE_STORAGE_BACKEND` (or `[storage] backend` in `config.toml`):
 
 ```bash
 # local filesystem (default)
@@ -52,7 +53,29 @@ CHRONONODE_PINATA_JWT=your_jwt_here
 # Optional overrides:
 # CHRONONODE_PINATA_API_BASE=https://api.pinata.cloud
 # CHRONONODE_PINATA_GATEWAY_BASE=https://gateway.pinata.cloud
+
+# Arweave (Irys) — used for checkpoint anchoring
+CHRONONODE_STORAGE_BACKEND=arweave
+# CHRONONODE_ARWEAVE_BUNDLER=https://node2.irys.xyz
+
+# S3-compatible object storage
+CHRONONODE_STORAGE_BACKEND=s3
+# CHRONONODE_S3_BUCKET=... CHRONONODE_S3_REGION=... CHRONONODE_S3_ENDPOINT=...
+
+# Fallback: local_fs primary + remote secondary (reads fall through on a miss)
+CHRONONODE_STORAGE_BACKEND=fallback
+CHRONONODE_FALLBACK_SECONDARY=ipfs   # or pinata
 ```
+
+### Configuration File
+
+`chrononode init` writes `config.toml` next to the operator key
+(`$CHRONONODE_DATA_DIR/config.toml`, default
+`~/.local/share/chrononode/config.toml`). It holds the API, storage, index,
+logging, metrics, dormancy, attestation, zkVM, repair, pruning and per-adapter
+settings. See [`config/chrononode.toml.example`](config/chrononode.toml.example).
+
+Precedence is **CLI flag > environment variable > `config.toml` > default**.
 
 ### Index Backend Selection
 
@@ -206,7 +229,7 @@ GET  /v1/artifacts/{content_hash}/bytes
 # Addresses, dormancy, attestations
 GET  /v1/chains/{chain_id}/addresses/{address}/last-seen
 GET  /v1/chains/{chain_id}/addresses/{address}/dormancy
-GET  /v1/chains/{chain_id}/addresses/{address}/dormancy/proof
+GET  /v1/chains/{chain_id}/addresses/{address}/dormancy/proof     # API-key protected
 GET  /v1/chains/{chain_id}/addresses/{address}/evidence
 GET  /v1/attestations
 POST /v1/attestations/submit
@@ -216,7 +239,9 @@ GET/POST /graphql                          # + GraphiQL playground
 POST /rpc
 ```
 
-Mutating endpoints require `CHRONONODE_API_KEY`; without it they return 503.
+Mutating endpoints (and `GET .../dormancy/proof`) require `CHRONONODE_API_KEY`,
+sent as the `X-API-Key` header; without a key configured they return 503, with a
+wrong key 401.
 
 ## Status
 

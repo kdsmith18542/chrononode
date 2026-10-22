@@ -150,6 +150,83 @@ pub struct ZkvmConfig {
     pub docker_mode: bool,
 }
 
+/// `[api]` — HTTP server knobs. Every value is also settable via CLI flag or
+/// environment variable; the CLI/env wins, this file is the fallback.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ApiConfig {
+    /// Port the API server listens on (`--port`).
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// API key required by mutating endpoints (`--api-key`,
+    /// `CHRONONODE_API_KEY`). Without one, mutating endpoints return 503.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// `[api.rate_limiting]`
+    #[serde(default)]
+    pub rate_limiting: RateLimitConfig,
+}
+
+/// `[api.rate_limiting]` — token-bucket rate limiting.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RateLimitConfig {
+    /// Sustained requests per second (`--rate-limit`).
+    #[serde(default)]
+    pub requests_per_second: Option<u64>,
+}
+
+/// `[storage]` — cold-storage gateway selection.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StorageConfig {
+    /// Backend name: `local_fs` | `ipfs` | `pinata` | `arweave` | `s3` |
+    /// `fallback`. Overridden by `CHRONONODE_STORAGE_BACKEND`.
+    #[serde(default)]
+    pub backend: Option<String>,
+    /// Root directory for per-chain local storage and index files. When unset
+    /// the data directory (`CHRONONODE_DATA_DIR` or the XDG data dir) is used.
+    #[serde(default)]
+    pub base_path: Option<String>,
+}
+
+/// `[index]` — metadata index location.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IndexConfig {
+    /// Base directory for per-chain index files (`<db_path>/<chain>/index.db`).
+    /// When unset the data directory is used.
+    #[serde(default)]
+    pub db_path: Option<String>,
+}
+
+/// `[logging]` — tracing subscriber configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LoggingConfig {
+    /// Filter directive, e.g. `info` or `chrononode_cli=debug` (`RUST_LOG`).
+    #[serde(default)]
+    pub level: Option<String>,
+    /// `text` (default) or `json`.
+    #[serde(default)]
+    pub format: Option<String>,
+}
+
+/// `[metrics]` — Prometheus endpoint toggle.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetricsConfig {
+    /// Expose `/metrics` (default: true).
+    #[serde(default = "default_metrics_enabled")]
+    pub enabled: bool,
+}
+
+fn default_metrics_enabled() -> bool {
+    true
+}
+
+impl Default for MetricsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_metrics_enabled(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoreConfig {
     #[serde(default = "default_checkpoint_size")]
@@ -168,6 +245,16 @@ pub struct CoreConfig {
     pub attestation: AttestationConfig,
     #[serde(default)]
     pub zkvm: ZkvmConfig,
+    #[serde(default)]
+    pub api: ApiConfig,
+    #[serde(default)]
+    pub storage: StorageConfig,
+    #[serde(default)]
+    pub index: IndexConfig,
+    #[serde(default)]
+    pub logging: LoggingConfig,
+    #[serde(default)]
+    pub metrics: MetricsConfig,
 }
 
 impl Default for CoreConfig {
@@ -181,6 +268,11 @@ impl Default for CoreConfig {
             dormancy: DormancyConfig::default(),
             attestation: AttestationConfig::default(),
             zkvm: ZkvmConfig::default(),
+            api: ApiConfig::default(),
+            storage: StorageConfig::default(),
+            index: IndexConfig::default(),
+            logging: LoggingConfig::default(),
+            metrics: MetricsConfig::default(),
         }
     }
 }

@@ -1,31 +1,71 @@
-[verification]
+# ChronoNode configuration
+#
+# Installed at `$CHRONONODE_DATA_DIR/config.toml`
+# (default: `~/.local/share/chrononode/config.toml`).
+#
+# Precedence for every setting: CLI flag > environment variable > this file >
+# built-in default.
+
+# --- Verification (Merkle checkpoints) ---
 checkpoint_size = 1000
 hash_algorithm = "sha256"
 
+# --- Storage pipeline ---
+compression = true
+
+[repair]
+# skip | refetch | refetch-and-replace
+policy = "refetch"
+
+[pruning]
+# none | height | age
+mode = "none"
+keep_blocks = 1000
+keep_duration_secs = 2592000
+prune_utxos = false
+
+# --- API server ---
 [api]
+# Port the server listens on (overridden by `--port`).
 port = 8080
-api_key = "your-secret-api-key-here"
+# API key for mutating endpoints (overridden by `--api-key` /
+# CHRONONODE_API_KEY). Without one, mutating endpoints return 503.
+# api_key = "your-secret-api-key-here"
 
 [api.rate_limiting]
+# Sustained requests per second (overridden by `--rate-limit`).
 requests_per_second = 100
-burst_size = 200
 
+# --- Storage backends ---
 [storage]
+# Backend: local_fs | ipfs | pinata | arweave | s3 | fallback
+# (overridden by CHRONONODE_STORAGE_BACKEND).
 backend = "local_fs"
-# backend = "ipfs"
-# backend = "pinata"
-base_path = "./data"
+# Root directory for per-chain local storage and index files. When unset the
+# data directory (CHRONONODE_DATA_DIR or the XDG data dir) is used.
+# base_path = "./data"
 
+# --- Metadata index ---
 [index]
-db_path = "./data/index.db"
+# Base directory for per-chain index files (`<db_path>/<chain>/index.db`).
+# When unset the data directory is used.
+# db_path = "./data"
 
+# --- Logging ---
 [logging]
+# Filter directive, e.g. "info" or "chrononode_cli=debug" (RUST_LOG wins).
 level = "info"
-format = "json"
+# "text" (default) or "json".
+format = "text"
 
+# --- Metrics ---
 [metrics]
+# Expose /metrics on the API server.
 enabled = true
-port = 9090
+
+# --- Chain adapters ---
+# Per-adapter settings. `[adapters.<chain>]` is passed to the adapter
+# factory; see docs/adapter-authoring.md for the accepted keys.
 
 [adapters.baals]
 url = "http://localhost:9070"
@@ -86,8 +126,9 @@ rpc_url = "http://127.0.0.1:18888"
 # 26280 blocks ≈ 5 years for Bitcoin (10-min blocks)
 default_threshold_blocks = 26280
 
-# Per-chain overrides
+# Per-chain overrides (luckylode-first; baals on hold)
 [dormancy.chain_thresholds]
+# luckylode = 26280
 # bitcoin-light = 26280
 # dogecoin = 2103840  # ~4 years (1-min blocks)
 
@@ -109,14 +150,16 @@ auto_submit = true
 # evm_contract_address = "0xCDfd46512dA68e2eD555D1d0Ac09aB1Acf38f2Ed"
 
 # Hex-encoded secp256k1 private key for signing EVM transactions (no 0x prefix)
-# Keep this file readable only by the chrononode user (chmod 600)
+# Keep this file readable only by the chrononode user (chmod 600).
+# Prefer the environment variable CHRONONODE_EVM_PRIVATE_KEY, which always
+# overrides this value.
 # evm_private_key = "your-64-char-hex-private-key"
 
 # EVM chain ID — 421614 for Arbitrum Sepolia, 42161 for Arbitrum One
 # evm_chain_id = 421614
 
 # Gas limit for EVM dormancy proof submission (default: 1_000_000)
-# evm_gas_limit = 1_000_000
+# evm_gas_limit = 1000000
 
 # --- SP1 zkVM Proofs (pre-production, feature-gated) ---
 [zkvm]

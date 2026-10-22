@@ -107,6 +107,19 @@ pub struct JackpotInfo {
     pub potdrought: u64,
     #[serde(default = "default_jackpot_divisor")]
     pub jackpotdivisor: u64,
+    /// Seed-funded faucet balance after this block (newer nodes only).
+    #[serde(default)]
+    pub faucet: Option<u64>,
+    /// Consensus prize-fund balance after this block (live on testnet reset 5).
+    #[serde(default)]
+    pub prize: Option<u64>,
+    #[serde(default)]
+    pub prizeclaimepoch: Option<u64>,
+    #[serde(default)]
+    pub prizeclaimamount: Option<u64>,
+    /// Seed-funded dev-fund balance after this block (newer nodes only).
+    #[serde(default)]
+    pub dev: Option<u64>,
 }
 
 fn default_pot_divisor() -> u64 {

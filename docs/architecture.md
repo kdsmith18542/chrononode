@@ -36,7 +36,11 @@ chrononode serve             # REST + GraphQL + JSON-RPC API on :8080
 ```
 
 Mutations over HTTP require an API key; without one the server starts with mutating
-endpoints returning 503.
+endpoints returning 503. Server settings resolve as CLI flag > environment variable >
+`config.toml` > default; `config.toml` lives next to the operator key in the data
+directory and carries `[api]`, `[api.rate_limiting]`, `[storage]`, `[index]`,
+`[logging]`, `[metrics]`, `[dormancy]`, `[attestation]`, `[zkvm]`, `[repair]`,
+`[pruning]`, and `[adapters.<chain>]`.
 
 ## Data Flow
 
@@ -52,8 +56,9 @@ ChainAdapter.fetch_block(height)
 ```
 
 Failure handling: a block that fails verification is re-fetched from the source chain
-and re-pinned (`repair` policies: refetch-and-replace, quarantine). API rate limiting
-is a token bucket; list endpoints paginate via `page`/`per_page`.
+and re-pinned (`repair` policies: `skip`, `refetch`, `refetch-and-replace`, set in
+`[repair] policy`). API rate limiting is a token bucket; list endpoints paginate via
+`page`/`per_page`.
 
 ## Key Traits
 

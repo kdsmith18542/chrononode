@@ -86,7 +86,7 @@ One archive cycle per block:
 | `pinata` | Managed IPFS pinning. |
 | `arweave` | Permanent pins via Irys HTTP API; used for checkpoint anchoring. |
 | `s3` | S3-compatible object storage. |
-| `fallback` | Primary + secondary; serves reads from whichever is healthy, repairs the other. |
+| `fallback` | Primary `local_fs` + secondary remote (`ipfs` by default, `CHRONONODE_FALLBACK_SECONDARY=pinata` to change). Writes go to the primary and are mirrored to the secondary; reads fall through on a primary miss. |
 
 If a stored block fails integrity checks, the pipeline re-fetches from the source
 chain and re-pins (`chrononode repair`, repair policies in config).
@@ -96,7 +96,9 @@ chain and re-pins (`chrononode repair`, repair policies in config).
 SQLite is the primary index and holds all pointer metadata; PostgreSQL is available
 for structured/recent-data queries (`CHRONONODE_INDEX_BACKEND=postgres`). The
 `mongodb` and `scylla` values are compatibility aliases: unless compiled with that
-feature they resolve to SQLite.
+feature they resolve to SQLite. When the feature *is* compiled in, the native backend
+is not wired yet and the node falls back to SQLite only when
+`CHRONONODE_ALLOW_INDEX_FALLBACK=1` is set (otherwise it fails loudly).
 
 Storage math: ~64 bytes of pointers per block. 10M blocks ≈ 640 MB of index — fits
 any VPS. Note that with `local_fs` (the default) the node still holds raw block bytes
@@ -114,6 +116,12 @@ on the same disk; running IPFS/Pinata/S3 as the backend is what realizes the
 Every proof response carries a Merkle inclusion proof the client can verify against
 the signed checkpoint root (§4). Rate limiting (token bucket), API-key auth for
 mutating endpoints, and `page`/`per_page` pagination are implemented.
+
+Server knobs resolve as **CLI flag > environment variable > `config.toml` > default**:
+`config.toml` lives next to the operator key in the data directory
+(`$CHRONONODE_DATA_DIR/config.toml`) and is read for `[api]`, `[api.rate_limiting]`,
+`[storage]`, `[index]`, `[logging]`, `[metrics]`, `[dormancy]`, `[attestation]`,
+`[zkvm]`, `[repair]`, `[pruning]`, and `[adapters.<chain>]`.
 
 gRPC was specified for v1 internal traffic and is **not implemented**; the single-node
 deployment does not need it.
@@ -329,7 +337,7 @@ the property/benchmark testing stack.
 - Ops: docker compose, systemd units + timers, Caddy, fail2ban, Prometheus metrics +
   alert rules, Grafana dashboard, k8s manifests
 - SDKs: Rust (`chrononode-sdk`), Python (`sdk/python`)
-- Tests: ~150 workspace tests; property tests (Merkle/proof/signing invariants);
+- Tests: 207 workspace tests; property tests (Merkle/proof/signing invariants);
   Criterion benchmarks
 
 ### Open (see `TODO.md` for the live list)

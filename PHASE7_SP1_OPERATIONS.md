@@ -1,7 +1,8 @@
 # Phase 7 — SP1 zkVM Proof Mode Operations Guide
 
 **Date**: 2026-05-25
-**Status**: Complete and ready for Arbitrum Sepolia testnet deployment
+**Status**: Complete; pre-production (real-proof E2E, security audit, and
+migration off `DORMANCY_ORACLE_ROLE` are still open — see `TODO.md`)
 
 ## Overview
 
@@ -99,7 +100,7 @@ cargo test sp1_dormancy_tests --features zkvm
 
 ```bash
 # Requires chain to have dormant address on watch list
-chrononode prove --zkvm sp1 --address 1A1z7agoat --mock
+chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --mock
 
 # Output:
 # {
@@ -122,10 +123,10 @@ chrononode prove --zkvm sp1 --address 1A1z7agoat --mock
 
 ```bash
 # Remove --mock flag (takes ~30 seconds on modern CPU)
-chrononode prove --zkvm sp1 --address 1A1z7agoat
+chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat
 
 # Save to file for later submission
-chrononode prove --zkvm sp1 --address 1A1z7agoat --out proof.json
+chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --out proof.json
 
 # Proof is ready for on-chain verification
 cat proof.json
@@ -290,7 +291,7 @@ reward_distributor_address = "0x<RewardDistributor>"
 
 ```bash
 # Generate proof for dormant address
-chrononode prove --zkvm sp1 --address 1A1z7agoat --out dormancy.proof.json
+chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --out dormancy.proof.json
 
 # Inspect proof
 jq . dormancy.proof.json
@@ -304,7 +305,7 @@ chrononode verify dormancy.proof.json
 ```bash
 # Create timer script in deploy/scripts/sp1-proof-batch.sh
 #!/bin/bash
-CHRONONODE_SP1_ELF="..." chrononode prove --zkvm sp1 --address "$1" --out "$2"
+CHRONONODE_SP1_ELF="..." chrononode prove --chain bitcoin --zkvm sp1 --address "$1" --out "$2"
 
 # Create systemd timer
 [Unit]
@@ -404,7 +405,7 @@ forge test --match "SP1" -vvv
 chrononode watch add --chain bitcoin --address 1A1z7agoat --evm-wallet 0xdeadbeef...
 
 # 2. Generate SP1 proof
-chrononode prove --zkvm sp1 --address 1A1z7agoat --out test.proof.json
+chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --out test.proof.json
 
 # 3. Verify proof structure
 jq '.proof | {chain_id, address, proof_type, zk_proof: (.zk_proof | length), public_inputs: (.public_inputs | length)}' test.proof.json
@@ -458,10 +459,10 @@ cargo build -p chrononode-cli --release --features zkvm
 
 ```bash
 # Solution: Use mock mode for testing
-chrononode prove --zkvm sp1 --address <addr> --mock
+chrononode prove --chain bitcoin --zkvm sp1 --address <addr> --mock
 
 # Or run CLI instead of HTTP API (longer timeout)
-chrononode prove --zkvm sp1 --address <addr> --out proof.json
+chrononode prove --chain bitcoin --zkvm sp1 --address <addr> --out proof.json
 ```
 
 ### Issue: "SP1 proof verification failed"

@@ -1,8 +1,15 @@
 # Phase 7 Completion Summary — 2026-05-25
 
-## Status: ✅ COMPLETE AND PRODUCTION-READY
+## Status: ✅ COMPLETE (pre-production)
 
 Phase 7 implements **trustless dormancy verification** using SP1 Groth16 zero-knowledge proofs, eliminating the need for trusted oracle keys on mainnet.
+
+> **Not yet production-ready.** The code path, guest program and contracts are
+> complete and the mock path is covered by tests, but the outstanding items in
+> `TODO.md` still apply: a real (non-mock) proof E2E on Arbitrum Sepolia, a
+> security audit of the guest program plus `SP1DormancyVerifier` /
+> `verifyAndMint()`, and migrating off the `DORMANCY_ORACLE_ROLE` trusted
+> oracle. The trusted-oracle path is what is live today.
 
 ---
 
@@ -32,9 +39,9 @@ Phase 7 implements **trustless dormancy verification** using SP1 Groth16 zero-kn
     - `public_inputs: Option<String>` (hex-encoded commitments, ~100B)
 
 ### 3. CLI Integration
-- **Command**: `chrononode prove --zkvm sp1 --address <addr> [--mock] [--out file.json]`
-- **Mock mode**: `chrononode prove --zkvm sp1 --address 1A1z7agoat --mock` (instant)
-- **Real proof**: `chrononode prove --zkvm sp1 --address 1A1z7agoat --out proof.json` (~30s)
+- **Command**: `chrononode prove --chain <chain> --zkvm sp1 --address <addr> [--mock] [--out file.json]`
+- **Mock mode**: `chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --mock` (instant)
+- **Real proof**: `chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --out proof.json` (~30s)
 - **Output**: JSON with full DormancyProof (proof_type, zk_proof, public_inputs)
 
 ### 4. HTTP API
@@ -163,7 +170,7 @@ Benefit: No trusted key needed; mathematically verifiable proof
    - Update RewardDistributor with setSP1DormancyVerifier()
 
 4. Test workflow:
-   chrononode prove --zkvm sp1 --address 1A1z7agoat --mock
+   chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --mock
    (submit proof to verifyAndMint via cast)
 
 5. Verify on-chain:

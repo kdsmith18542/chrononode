@@ -2,7 +2,12 @@
 
 ## Overview
 
-BaaLS is ChronoNode's first reference adapter. ChronoNode ingests BaaLS blocks via the `ChainAdapter` trait — no BaaLS internal crates are imported in core.
+BaaLS is ChronoNode's first reference adapter. ChronoNode ingests BaaLS blocks via
+the `ChainAdapter` trait — no BaaLS internal crates are imported in core.
+
+The adapter was rewritten against the live node API (2026-10-15) after the previous
+wire shape turned out to be incompatible with the `baals` node. The endpoints and
+payload shapes below are the ones the adapter actually speaks.
 
 ## Architecture
 
@@ -12,53 +17,81 @@ BaaLS REST API → BaalsAdapter → ChronoBlock → archive pipeline
 
 ## API Endpoints
 
-The adapter communicates with BaaLS via these REST endpoints:
+The adapter talks to these BaaLS node routes:
 
 | Operation | Endpoint | Method |
 |-----------|----------|--------|
-| Latest Height | `/api/v1/chain/head` | GET |
-| Block by Height | `/api/v1/blocks/{index}` | GET |
-| Block by Hash | `/api/v1/blocks/by_hash/{hash}` | GET |
+| Latest height | `/api/v1/blocks/latest` | GET |
+| Block by height | `/api/v1/blocks/{height}` | GET |
+| Block by hash | `/api/v1/blocks/hash/{hash}` | GET |
+| Transaction detail | `/api/v1/transactions/{hash}` | GET |
+
+The flat block payload carries no transaction payload information, so the adapter
+fetches `/api/v1/transactions/{hash}` per transaction to recover the payload and
+derive events. Detail fetch failures degrade to the flat mapping (amount only, no
+events) instead of failing the whole block.
+
+> Earlier revisions of this document referenced `/api/v1/chain/head` and
+> `/api/v1/blocks/by_hash/{hash}`. Neither exists on the node; do not use them.
 
 ## Schema Mapping
 
-### BaalsBlock → ChronoBlock
+### Block wire → ChronoBlock
 
-| BaaLS Field | ChronoBlock Field | Notes |
+| BaaLS field | ChronoBlock field | Notes |
 |-------------|-------------------|-------|
-| `index` | `height` | Block height |
-| `hash` | `block_hash` | Hex-encoded |
-| `prev_hash` | `prev_hash` | Parent block hash |
-| `timestamp` | `timestamp` | Unix timestamp |
-| `transactions` | `transactions` | Mapped via payload type |
+| `height` (or `number`) | `height` | `max(height, number)` |
+| `hash` (hex) | `block_hash` | Hex-decoded |
+| `parentHash` (hex) | `prev_hash` | Hex-decoded |
+| `timestamp` | `timestamp` | Unix seconds |
+| `transactions` | `transactions` | See below |
+| — | `block_model` | `Account` |
+| — | `hash_algorithm` | `sha256` |
 
-### BaalsTransaction → ChronoTx
+### Transaction wire → ChronoTx
 
-| BAAALS Field | ChronoTx Field | Notes |
-|--------------|----------------|-------|
-| `hash` | `tx_hash` | Hex-decoded |
-| `sender` | `sender` | Hex-decoded |
-| `recipient` | `recipient` | Hex-decoded |
-| `payload.amount` | `amount` | Only for `Transfer` type |
-| `nonce` | `nonce` | Transaction nonce |
-| `gas_limit` | `gas_limit` | Gas limit |
-| `gas_limit * gas_price` | `gas_used` | Estimated gas used |
+With the transaction detail available:
 
-### BaalsPayload → ChronoEvent
+| BaaLS field | ChronoTx field | Notes |
+|-------------|----------------|-------|
+| `transaction.hash` (bytes) | `tx_hash` | Raw byte array |
+| `transaction.sender` (bytes) | `sender` | Raw byte array |
+| `transaction.recipient` | `recipient` | `Wallet(pk)` → pk bytes, `Contract(id)` → contract id bytes |
+| `payload.amount` / `payload.value` | `amount` | `Transfer` amount, `ContractCall` value, else 0 |
+| `transaction.nonce` | `nonce` | |
+| `transaction.gas_limit` | `gas_limit` | |
+| `gasUsed` (flat block) | `gas_used` | From the flat block listing |
+| `payload` | `payload` | `ContractCall` → `method:arg,arg`; `ContractDeploy` → wasm bytes; `Data` → data; else empty |
 
-| Payload Type | Event Type | Emitter |
-|--------------|------------|---------|
-| `ContractCall` | `contract_call` | `recipient` |
-| `ContractDeploy` | `contract_deploy` | `sender` |
-| `Transfer` | (none) | - |
-| `Data` | (none) | - |
-| `ValidatorSetChange` | (none) | - |
+Without the detail (degraded path), the flat listing is used: `hash`/`from`/`to` are
+hex-decoded, `value` is a decimal string parsed as base units, `gas` → `gas_limit`,
+`gasUsed` → `gas_used`, and no payload/events are produced.
+
+### Payload → ChronoEvent
+
+| Payload type | Event type | Emitter | Event payload |
+|--------------|------------|---------|---------------|
+| `ContractCall` | `contract_call` | recipient | method name |
+| `ContractDeploy` | `contract_deploy` | recipient | empty |
+| `Transfer` | (none) | — | — |
+| `Data` | (none) | — | — |
+| `ValidatorSetChange` | (none) | — | — |
 
 ## Configuration
 
+The adapter reads its endpoint from `[adapters.baals]` in `config.toml`:
+
+```toml
+[adapters.baals]
+url = "http://localhost:9070"
+```
+
 ```bash
-# CLI usage
-chrononode start --chain baals --url http://localhost:8080
+# Ingest the BaaLS chain (follow mode)
+chrononode ingest --chain baals --follow
+
+# Serve the API for that chain
+chrononode serve --chain baals --port 8080
 ```
 
 ## Adapter Source

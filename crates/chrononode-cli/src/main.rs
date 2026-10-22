@@ -8,6 +8,10 @@ use chrononode_cli::cli::{
 };
 use chrononode_cli::index::{configured_index_kind, open_index, IndexKind};
 use chrononode_cli::metrics::ApiMetrics;
+use chrononode_cli::settings::{
+    config_path as dirs_config_path, data_dir as dirs_data_dir, data_dir_for, index_path_for,
+    load_config,
+};
 use chrononode_cli::storage::{create_backend, BackendConfig, BackendKind};
 use chrononode_cli::verification::checkpoint::CheckpointBuilder;
 use chrononode_cli::verification::merkle::verify_proof_json;
@@ -20,9 +24,7 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env().add_directive(tracing::Level::INFO.into()))
-        .init();
+    init_tracing();
 
     let cli = Cli::parse();
 
@@ -157,6 +159,29 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn init_tracing() {
+    let logging = load_config().logging;
+    let level = logging
+        .level
+        .unwrap_or_else(|| "info".to_string())
+        .parse::<tracing_subscriber::filter::Directive>()
+        .unwrap_or_else(|_| tracing::Level::INFO.into());
+    let filter = EnvFilter::from_default_env().add_directive(level);
+    let json = logging
+        .format
+        .as_deref()
+        .map(|f| f.eq_ignore_ascii_case("json"))
+        .unwrap_or(false);
+    if json {
+        tracing_subscriber::fmt()
+            .json()
+            .with_env_filter(filter)
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
+}
+
 fn init_adapters() {
     chrononode_adapter_mock::init();
     chrononode_adapter_baals::init();
@@ -207,9 +232,54 @@ async fn cmd_config_show() -> anyhow::Result<()> {
     } else {
         println!("Operator key: not generated (run `chrononode init`)");
     }
-    let storage_name =
-        std::env::var("CHRONONODE_STORAGE_BACKEND").unwrap_or_else(|_| "local_fs".to_string());
+    let config = load_config();
+    let storage_name = chrononode_cli::settings::storage_backend_name();
     println!("Storage backend: {}", storage_name);
+    println!(
+        "Storage root: {}",
+        chrononode_cli::settings::data_root().display()
+    );
+    println!(
+        "Index root: {}",
+        chrononode_cli::settings::index_root().display()
+    );
+    println!(
+        "API port: {}",
+        config
+            .api
+            .port
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "8080 (default)".into())
+    );
+    println!(
+        "API rate limit: {}/s",
+        config
+            .api
+            .rate_limiting
+            .requests_per_second
+            .map(|r| r.to_string())
+            .unwrap_or_else(|| "100 (default)".into())
+    );
+    println!(
+        "API key: {}",
+        if config.api.api_key.is_some() {
+            "set (config.toml)"
+        } else if std::env::var("CHRONONODE_API_KEY").is_ok() {
+            "set (CHRONONODE_API_KEY)"
+        } else {
+            "not set — mutating endpoints return 503"
+        }
+    );
+    println!(
+        "Metrics endpoint: {}",
+        if config.metrics.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
+    println!("Checkpoint size: {}", config.checkpoint_size);
+    println!("Compression: {}", config.compression);
     if storage_name.eq_ignore_ascii_case("ipfs") {
         let url = std::env::var("CHRONONODE_IPFS_API_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:5001".to_string());
@@ -230,23 +300,8 @@ async fn cmd_config_show() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn dirs_data_dir() -> std::path::PathBuf {
-    std::env::var("CHRONONODE_DATA_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| {
-            dirs_next::data_dir()
-                .unwrap_or_else(|| std::path::PathBuf::from("."))
-                .join("chrononode")
-        })
-}
-
-fn data_dir_for(chain: &str) -> std::path::PathBuf {
-    dirs_data_dir().join("data").join(chain)
-}
-
 fn configured_backend_kind() -> anyhow::Result<BackendKind> {
-    let value =
-        std::env::var("CHRONONODE_STORAGE_BACKEND").unwrap_or_else(|_| "local_fs".to_string());
+    let value = chrononode_cli::settings::storage_backend_name();
     BackendKind::from_name(&value)
         .ok_or_else(|| anyhow::anyhow!("Unsupported CHRONONODE_STORAGE_BACKEND value: {}", value))
 }
@@ -257,7 +312,7 @@ fn start_config_watcher(chain: &str, pipeline: Arc<ArchivePipeline>) {
     use tokio::sync::mpsc;
 
     let chain = chain.to_string();
-    let config_path = dirs_data_dir().join("config.toml");
+    let config_path = dirs_config_path();
     let config_path = std::fs::canonicalize(&config_path).unwrap_or(config_path);
     let (tx, mut rx) = mpsc::channel(10);
 
@@ -421,7 +476,10 @@ async fn build_pipeline(
             .ok_or_else(|| anyhow::anyhow!("Unsupported index backend: {}", name))?,
         None => configured_index_kind(),
     };
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let postgres_url = std::env::var("CHRONONODE_POSTGRES_URL")
         .unwrap_or_else(|_| "postgres://localhost/chrononode".to_string());
     let index = open_index(kind, &db_path, &postgres_url).await?;
@@ -429,7 +487,14 @@ async fn build_pipeline(
     index
         .register_chain(chain, adapter.display_name(), chain, "EventLedger")
         .await?;
-    let pipeline = Arc::new(ArchivePipeline::new(adapter, storage, index));
+    // The pipeline honours `config.toml` (compression, pruning, repair policy,
+    // dormancy thresholds, attestation, zkVM settings).
+    let pipeline = Arc::new(ArchivePipeline::with_config(
+        adapter,
+        storage,
+        index,
+        load_config(),
+    ));
     start_config_watcher(chain, Arc::clone(&pipeline));
     Ok(pipeline)
 }
@@ -575,7 +640,7 @@ async fn cmd_prove(chain: &str, height: u64, out: Option<&str>) -> anyhow::Resul
         .await?;
     let pointer_obj = chrononode_core::StoragePointer::from_string(&location.1)
         .ok_or_else(|| anyhow::anyhow!("invalid pointer"))?;
-    let cp_config = CoreConfig::default();
+    let cp_config = load_config();
     let key_path = dirs_data_dir().join("operator_key");
     let builder = if let Some(keypair) = chrononode_core::OperatorKeypair::from_env() {
         CheckpointBuilder::new(cp_config).with_keypair(keypair)
@@ -700,20 +765,7 @@ async fn cmd_prove_zkvm(
             chrononode_core::zkvm::generate_sp1_proof(&[], &input, true)
                 .map_err(|e| anyhow::anyhow!("Failed to generate SP1 proof: {}", e))?
         } else {
-            // Resolution: env override → [zkvm] config → dev fallbacks.
-            let elf_path = std::env::var("CHRONONODE_SP1_ELF").ok().or_else(|| {
-                load_config().zkvm.sp1_elf_path.clone()
-            }).unwrap_or_else(|| {
-                let relative = "crates/chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program";
-                if std::path::Path::new(relative).exists() {
-                    relative.to_string()
-                } else {
-                    "../chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program".to_string()
-                }
-            });
-            let elf = std::fs::read(&elf_path).map_err(|e| {
-                anyhow::anyhow!("Failed to read SP1 ELF from {}: {}. Make sure to run `cargo prove build` in crates/chrononode-zkvm-program first.", elf_path, e)
-            })?;
+            let elf = chrononode_cli::settings::resolve_sp1_elf_bytes()?;
             tracing::info!("Running SP1 prover...");
             chrononode_core::zkvm::generate_sp1_proof(&elf, &input, false)
                 .map_err(|e| anyhow::anyhow!("Failed to generate SP1 proof: {}", e))?
@@ -820,27 +872,8 @@ async fn cmd_repair(chain: &str, height: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn load_config() -> CoreConfig {
-    let config_path = dirs_data_dir().join("config.toml");
-    let mut config = if config_path.exists() {
-        std::fs::read_to_string(&config_path)
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
-    } else {
-        CoreConfig::default()
-    };
-    // Allow EVM private key to be supplied via environment variable so it
-    // never needs to live inside the TOML config file on disk.
-    if let Ok(pk) = std::env::var("CHRONONODE_EVM_PRIVATE_KEY") {
-        config.attestation.evm_private_key = Some(pk);
-    }
-    config
-}
-
 async fn cmd_verify_archive(chain: &str, from: u64, to: u64) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
     let kind = configured_index_kind();
     let postgres_url = std::env::var("CHRONONODE_POSTGRES_URL")
         .unwrap_or_else(|_| "postgres://localhost/chrononode".to_string());
@@ -862,8 +895,7 @@ async fn cmd_verify_archive(chain: &str, from: u64, to: u64) -> anyhow::Result<(
 }
 
 async fn cmd_backup(chain: &str, out: &str) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
     let kind = configured_index_kind();
     let backup_path = Path::new(out);
     if matches!(kind, IndexKind::Sqlite) {
@@ -876,8 +908,7 @@ async fn cmd_backup(chain: &str, out: &str) -> anyhow::Result<()> {
 }
 
 async fn cmd_restore(chain: &str, from: &str) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
     let backup_path = Path::new(from);
     if !backup_path.exists() {
         anyhow::bail!("Backup file not found: {}", from);
@@ -888,8 +919,7 @@ async fn cmd_restore(chain: &str, from: &str) -> anyhow::Result<()> {
 }
 
 async fn cmd_stats(chain: &str) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
     let kind = configured_index_kind();
     let postgres_url = std::env::var("CHRONONODE_POSTGRES_URL")
         .unwrap_or_else(|_| "postgres://localhost/chrononode".to_string());
@@ -905,9 +935,10 @@ async fn cmd_watch_add(
     label: Option<&str>,
     evm_wallet: Option<&str>,
 ) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    std::fs::create_dir_all(&data_dir)?;
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let kind = configured_index_kind();
     let index = open_index(kind, &db_path, "").await?;
     index
@@ -923,8 +954,7 @@ async fn cmd_watch_add(
 }
 
 async fn cmd_watch_remove(chain: &str, address: &str) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
     let kind = configured_index_kind();
     let index = open_index(kind, &db_path, "").await?;
     index.remove_watched_address(chain, address).await?;
@@ -941,8 +971,7 @@ async fn cmd_watch_remove(chain: &str, address: &str) -> anyhow::Result<()> {
 }
 
 async fn cmd_watch_list(chain: &str) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
     let kind = configured_index_kind();
     let index = open_index(kind, &db_path, "").await?;
     let addresses = index.list_watched_addresses(chain).await?;
@@ -963,8 +992,7 @@ async fn cmd_watch_list(chain: &str) -> anyhow::Result<()> {
 }
 
 async fn cmd_dormancy_scan(chain: &str, current_height: Option<u64>) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
     let kind = configured_index_kind();
     let index = open_index(kind, &db_path, "").await?;
 
@@ -1085,8 +1113,7 @@ async fn cmd_dormancy_scan(chain: &str, current_height: Option<u64>) -> anyhow::
 }
 
 async fn cmd_dormancy_status(chain: &str, address: &str) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
     let kind = configured_index_kind();
     let index = open_index(kind, &db_path, "").await?;
 
@@ -1121,9 +1148,10 @@ async fn cmd_dormancy_status(chain: &str, address: &str) -> anyhow::Result<()> {
 
 async fn cmd_watch_import(chain: &str, file: &str) -> anyhow::Result<()> {
     let content = std::fs::read_to_string(file)?;
-    let data_dir = data_dir_for(chain);
-    std::fs::create_dir_all(&data_dir)?;
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let kind = configured_index_kind();
     let index = open_index(kind, &db_path, "").await?;
 
@@ -1168,7 +1196,7 @@ async fn cmd_adapter_list() -> anyhow::Result<()> {
 }
 
 fn load_adapter_config(chain: &str) -> serde_json::Value {
-    let config_path = dirs_data_dir().join("config.toml");
+    let config_path = dirs_config_path();
     if let Ok(content) = std::fs::read_to_string(&config_path) {
         if let Ok(config) = content.parse::<toml::Table>() {
             if let Some(adapters) = config.get("adapters") {
@@ -1184,8 +1212,7 @@ fn load_adapter_config(chain: &str) -> serde_json::Value {
 }
 
 async fn cmd_txs_by_sender(chain: &str, sender: &str, limit: u64) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
     let kind = configured_index_kind();
     let postgres_url = std::env::var("CHRONONODE_POSTGRES_URL")
         .unwrap_or_else(|_| "postgres://localhost/chrononode".to_string());
@@ -1196,8 +1223,7 @@ async fn cmd_txs_by_sender(chain: &str, sender: &str, limit: u64) -> anyhow::Res
 }
 
 async fn cmd_txs_by_recipient(chain: &str, recipient: &str, limit: u64) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
     let kind = configured_index_kind();
     let postgres_url = std::env::var("CHRONONODE_POSTGRES_URL")
         .unwrap_or_else(|_| "postgres://localhost/chrononode".to_string());
@@ -1210,8 +1236,7 @@ async fn cmd_txs_by_recipient(chain: &str, recipient: &str, limit: u64) -> anyho
 }
 
 async fn cmd_events_by_type(chain: &str, event_type: &str, limit: u64) -> anyhow::Result<()> {
-    let data_dir = data_dir_for(chain);
-    let db_path = data_dir.join("index.db");
+    let db_path = index_path_for(chain);
     let kind = configured_index_kind();
     let postgres_url = std::env::var("CHRONONODE_POSTGRES_URL")
         .unwrap_or_else(|_| "postgres://localhost/chrononode".to_string());
@@ -1225,19 +1250,27 @@ async fn cmd_events_by_type(chain: &str, event_type: &str, limit: u64) -> anyhow
 
 async fn cmd_serve(
     chain: &str,
-    port: u16,
+    port: Option<u16>,
     api_key: Option<String>,
-    rate_limit: u64,
+    rate_limit: Option<u64>,
     index_backend: Option<&str>,
 ) -> anyhow::Result<()> {
     chrononode_cli::metrics::install_prometheus_recorder();
     let pipeline = build_pipeline(chain, index_backend).await?;
-    let resolved_api_key = api_key.or_else(|| std::env::var("CHRONONODE_API_KEY").ok());
+    let config = load_config();
+    // Precedence: CLI flag > environment variable > config.toml > default.
+    let resolved_api_key = api_key
+        .or_else(|| std::env::var("CHRONONODE_API_KEY").ok())
+        .or_else(|| config.api.api_key.clone());
     if resolved_api_key.is_none() {
         tracing::warn!(
             "CHRONONODE_API_KEY is not set; mutating API endpoints will return 503 until configured"
         );
     }
+    let port = port.or(config.api.port).unwrap_or(8080);
+    let rate_limit = rate_limit
+        .or(config.api.rate_limiting.requests_per_second)
+        .unwrap_or(100);
     let artifact_registry_path = dirs_data_dir().join("artifact_pointers.json");
     preload_artifact_registry(&artifact_registry_path);
     let keypair = chrononode_core::OperatorKeypair::from_env().or_else(|| {
@@ -1291,7 +1324,7 @@ async fn shutdown_signal() {
 
 async fn cmd_checkpoint_create(chain: &str, from: u64, to: u64) -> anyhow::Result<()> {
     let pipeline = build_pipeline(chain, None).await?;
-    let cp_config = CoreConfig::default();
+    let cp_config = load_config();
     let key_path = dirs_data_dir().join("operator_key");
     let builder = if let Some(keypair) = chrononode_core::OperatorKeypair::from_env() {
         CheckpointBuilder::new(cp_config).with_keypair(keypair)
@@ -1583,7 +1616,7 @@ async fn ev_adapter_for(chain: &str) -> anyhow::Result<EvAdapter> {
             EvAdapter::for_chain(chain, &api_url, None)
         }
         _ => {
-            let db_path = data_dir_for(chain).join("index.db");
+            let db_path = index_path_for(chain);
             let postgres_url = std::env::var("CHRONONODE_POSTGRES_URL")
                 .unwrap_or_else(|_| "postgres://localhost/chrononode".to_string());
             let index = open_index(configured_index_kind(), &db_path, &postgres_url).await?;

@@ -18,10 +18,10 @@ cd ../..
 ### 2. Generate a proof
 ```bash
 # Mock mode (instant, for testing)
-chrononode prove --zkvm sp1 --address 1A1z7agoat --mock
+chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --mock
 
 # Real proof (~30 seconds)
-chrononode prove --zkvm sp1 --address 1A1z7agoat --out proof.json
+chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --out proof.json
 ```
 
 ### 3. Submit to contract
@@ -111,7 +111,7 @@ cd ../resurgence-protocol && forge test --match "SP1"
 - [ ] Build ChronoNode: `cargo build --release --features zkvm`
 - [ ] Deploy SP1DormancyVerifier to Arbitrum Sepolia
 - [ ] Grant SP1_VERIFIER_ROLE and set verifier address in RewardDistributor
-- [ ] Test with mock mode: `--zkvm sp1 --address <addr> --mock`
+- [ ] Test with mock mode: `--chain <chain> --zkvm sp1 --address <addr> --mock`
 - [ ] Generate real proof and test on testnet
 - [ ] Enable production prove mode (remove `--mock`)
 
@@ -124,7 +124,7 @@ A: Add `--features zkvm` to build command
 A: Build it first: `cd crates/chrononode-zkvm-program && cargo prove build --release`
 
 **Q: Proof generation times out**
-A: Use CLI instead of HTTP: `chrononode prove --zkvm sp1 --address <addr>`
+A: Use CLI instead of HTTP: `chrononode prove --chain <chain> --zkvm sp1 --address <addr>`
 
 **Q: Proof fails verification on-chain**
 A: Verify program ID matches deployed verifier: `cast call $VERIFIER "dormancyProgramId()"`

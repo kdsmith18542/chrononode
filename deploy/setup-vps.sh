@@ -34,15 +34,27 @@ EOF
 chmod 600 /etc/chrononode/evm.env
 chown root:chrononode /etc/chrononode/evm.env
 
-echo "=== Installing systemd service ==="
-install -m 644 "$(dirname "$0")/chrononode.service" /etc/systemd/system/chrononode.service
+echo "=== Installing systemd units ==="
+UNIT_DIR="$(dirname "$0")/systemd"
+install -m 644 "$UNIT_DIR/chrononode-ingest.service" /etc/systemd/system/chrononode-ingest.service
+install -m 644 "$UNIT_DIR/chrononode-api.service" /etc/systemd/system/chrononode-api.service
+install -m 644 "$UNIT_DIR/chrononode-ingest@.service" /etc/systemd/system/chrononode-ingest@.service
+install -m 644 "$UNIT_DIR/chrononode-api@.service" /etc/systemd/system/chrononode-api@.service
+install -m 644 "$UNIT_DIR/chrononode-anchor@.service" /etc/systemd/system/chrononode-anchor@.service
+install -m 644 "$UNIT_DIR/chrononode-anchor@.timer" /etc/systemd/system/chrononode-anchor@.timer
+install -m 644 "$UNIT_DIR/chrononode-dormancy-scan@.service" /etc/systemd/system/chrononode-dormancy-scan@.service
+install -m 644 "$UNIT_DIR/chrononode-dormancy-scan@.timer" /etc/systemd/system/chrononode-dormancy-scan@.timer
+install -m 644 "$UNIT_DIR/chrononode.target" /etc/systemd/system/chrononode.target
 systemctl daemon-reload
-systemctl enable chrononode
-systemctl start chrononode
+systemctl enable chrononode.target
+systemctl enable chrononode-dormancy-scan@luckylode.timer
+systemctl start chrononode.target
 
 echo ""
 echo "=== ChronoNode installed ==="
-echo "Status:  systemctl status chrononode"
-echo "Logs:    journalctl -u chrononode -f"
+echo "Status:  systemctl status chrononode.target"
+echo "Ingest:  systemctl status chrononode-ingest.service"
+echo "API:     systemctl status chrononode-api.service"
+echo "Logs:    journalctl -u chrononode-ingest.service -f"
 echo "Config:  /var/lib/chrononode/config.toml"
 echo "EVM key: /etc/chrononode/evm.env (chmod 600)"

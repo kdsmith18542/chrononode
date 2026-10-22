@@ -25,6 +25,11 @@ fn make_submitter_config(api_url: &str, key_path: Option<&str>) -> CoreConfig {
             evm_chain_id: None,
         },
         zkvm: Default::default(),
+        api: Default::default(),
+        storage: Default::default(),
+        index: Default::default(),
+        logging: Default::default(),
+        metrics: Default::default(),
     }
 }
 

@@ -417,22 +417,9 @@ async fn verify_sp1_proof_endpoint(
             "mock SP1 verification is disabled in server config".to_string(),
         ));
     } else {
-        let elf_path = pipeline.config.zkvm.sp1_elf_path.clone().unwrap_or_else(|| {
-            std::env::var("CHRONONODE_SP1_ELF").unwrap_or_else(|_| {
-                let relative = "crates/chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program";
-                if std::path::Path::new(relative).exists() {
-                    relative.to_string()
-                } else {
-                    "../chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program".to_string()
-                }
-            })
-        });
-        let elf = std::fs::read(&elf_path).map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to read SP1 ELF from {}: {}", elf_path, e),
-            )
-        })?;
+        let elf =
+            crate::settings::resolve_sp1_elf_bytes_with(pipeline.config.zkvm.sp1_elf_path.clone())
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
         chrononode_core::zkvm::verify_sp1_proof(&elf, &req.proof_hex, &req.public_inputs_hex, false)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     };
@@ -665,7 +652,7 @@ async fn get_block_proof(
             "invalid pointer".to_string(),
         )
     })?;
-    let cp_config = chrononode_core::CoreConfig::default();
+    let cp_config = pipeline.config.clone();
     let builder = crate::verification::checkpoint::CheckpointBuilder::new(cp_config);
     let result = builder
         .build_checkpoint(&[(block, pointer)], &chain_id, height)
@@ -1169,22 +1156,10 @@ async fn get_sp1_proof(
             chrononode_core::zkvm::generate_sp1_proof(&[], &input, true)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         } else {
-            let elf_path = pipeline.config.zkvm.sp1_elf_path.clone().unwrap_or_else(|| {
-                std::env::var("CHRONONODE_SP1_ELF").unwrap_or_else(|_| {
-                    let relative = "crates/chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program";
-                    if std::path::Path::new(relative).exists() {
-                        relative.to_string()
-                    } else {
-                        "../chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program".to_string()
-                    }
-                })
-            });
-            let elf = std::fs::read(&elf_path).map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Failed to read SP1 ELF from {}: {}. Make sure to run `cargo prove build` in crates/chrononode-zkvm-program first.", elf_path, e),
-                )
-            })?;
+            let elf = crate::settings::resolve_sp1_elf_bytes_with(
+                pipeline.config.zkvm.sp1_elf_path.clone(),
+            )
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
             chrononode_core::zkvm::generate_sp1_proof(&elf, &input, false)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         };
@@ -1581,7 +1556,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
     };
     let rpc_module = Arc::new(ChronoRpcServer::into_rpc(rpc_impl));
 
-    let public_router = Router::new()
+    let mut public_router = Router::new()
         .route("/health", get(health))
         .route("/v1/chains", get(list_chains))
         .route("/v1/chains/{chain_id}/blocks/{height}", get(get_block))
@@ -1631,13 +1606,19 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             "/v1/chains/{chain_id}/addresses/{address}/evidence",
             get(get_address_evidence),
         )
-        .route("/metrics", get(metrics_prometheus))
         .route(
             "/graphql",
             get(crate::api::graphql::graphql_playground).post(crate::api::graphql::graphql_handler),
         )
         .route("/rpc", post(crate::api::rpc::rpc_handler))
-        .merge(SwaggerUi::new("/api-docs").url("/api-docs/openapi.json", ApiDoc::openapi()))
+        .merge(SwaggerUi::new("/api-docs").url("/api-docs/openapi.json", ApiDoc::openapi()));
+
+    // `/metrics` can be turned off with `[metrics] enabled = false`.
+    if crate::settings::metrics_enabled() {
+        public_router = public_router.route("/metrics", get(metrics_prometheus));
+    }
+
+    let public_router = public_router
         .layer(axum::Extension(gql_schema))
         .layer(axum::Extension(rpc_module))
         .with_state(state.clone());

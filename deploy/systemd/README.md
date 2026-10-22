@@ -2,15 +2,23 @@
 
 These units run ChronoNode as services per chain:
 
-- `chrononode-ingest@<chain>.service`
-- `chrononode-api@<chain>.service`
+- `chrononode-ingest@<chain>.service` — continuous block ingestion
+- `chrononode-api@<chain>.service` — HTTP API server
 - `chrononode-anchor@<chain>.timer` — weekly Arweave checkpoint anchoring
+- `chrononode-dormancy-scan@<chain>.timer` — dormancy scan every 6 hours
 
-Example chain IDs:
+Non-templated units (single chain, e.g. `baals`):
+
+- `chrononode-ingest.service` — continuous block ingestion
+- `chrononode-api.service` — HTTP API server
+- `chrononode.target` — pulls in both of the above
+
+Example chain IDs (luckylode-first; baals on hold):
+- `luckylode`
 - `mock`
-- `baals`
 - `bitcoin-light`
 - `dogecoin`
+- `baals` (on hold)
 
 ## Prerequisites
 
@@ -54,16 +62,23 @@ sudo cp deploy/systemd/chrononode-ingest@.service /etc/systemd/system/
 sudo cp deploy/systemd/chrononode-api@.service /etc/systemd/system/
 sudo cp deploy/systemd/chrononode-anchor@.service /etc/systemd/system/
 sudo cp deploy/systemd/chrononode-anchor@.timer /etc/systemd/system/
+sudo cp deploy/systemd/chrononode-dormancy-scan@.service /etc/systemd/system/
+sudo cp deploy/systemd/chrononode-dormancy-scan@.timer /etc/systemd/system/
 sudo cp deploy/systemd/chrononode.target /etc/systemd/system/
 sudo systemctl daemon-reload
 
-# Enable
-sudo systemctl enable --now chrononode-ingest@baals.service
+# Enable (luckylode-first; baals on hold)
+sudo systemctl enable --now chrononode-ingest@luckylode.service
 sudo systemctl enable --now chrononode-ingest@bitcoin-light.service
 sudo systemctl enable --now chrononode-ingest@dogecoin.service
-sudo systemctl enable --now chrononode.service
+sudo systemctl enable --now chrononode-api@luckylode.service
+sudo systemctl enable --now chrononode-api@bitcoin-light.service
+sudo systemctl enable --now chrononode-anchor@luckylode.timer
 sudo systemctl enable --now chrononode-anchor@bitcoin-light.timer
 sudo systemctl enable --now chrononode-anchor@dogecoin.timer
+sudo systemctl enable --now chrononode-dormancy-scan@luckylode.timer
+sudo systemctl enable --now chrononode-dormancy-scan@bitcoin-light.timer
+sudo systemctl enable --now chrononode-dormancy-scan@dogecoin.timer
 ```
 
 ## Operations
@@ -72,17 +87,19 @@ sudo systemctl enable --now chrononode-anchor@dogecoin.timer
 sudo systemctl status chrononode-ingest@baals.service
 sudo systemctl status chrononode-ingest@bitcoin-light.service
 sudo systemctl status chrononode-ingest@dogecoin.service
-sudo systemctl status chrononode.service
+sudo systemctl status chrononode-api@baals.service
 sudo systemctl status chrononode-anchor@bitcoin-light.timer
+sudo systemctl status chrononode-dormancy-scan@bitcoin-light.timer
 sudo journalctl -u chrononode-ingest@baals.service -f
-sudo journalctl -u chrononode.service -f
+sudo journalctl -u chrononode-api@baals.service -f
 sudo journalctl -u chrononode-anchor@bitcoin-light.service -f
+sudo journalctl -u chrononode-dormancy-scan@bitcoin-light.service -f
 ```
 
 ## Data paths
 ```
 /var/lib/chrononode/data/<chain>/index.db     # SQLite index
-/var/lib/chrononode/blocks/                   # Archived block data
+/var/lib/chrononode/data/<chain>/<hash>       # Archived block data (local_fs backend)
 /var/lib/chrononode/config.toml               # Alternative config location
 ```
 
