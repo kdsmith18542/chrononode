@@ -58,7 +58,7 @@ impl ArchiveAddressEvidence {
 
     /// Unique tx rows touching any of `keys`, newest first.
     async fn fetch_tx_rows(&self, keys: &[String], limit: u64) -> Result<Vec<serde_json::Value>> {
-        let mut by_hash: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+let mut by_hash: BTreeMap<String, serde_json::Value> = BTreeMap::new();
         for key in keys {
             for row in self
                 .index
@@ -77,6 +77,44 @@ impl ArchiveAddressEvidence {
                 if let Some(h) = row.get("tx_hash").and_then(|v| v.as_str()) {
                     by_hash.insert(h.to_string(), row);
                 }
+            }
+        }
+        // The tx-level index only records the first output. Batched payouts
+        // (many recipients in one tx) land in later vouts, so fold in every
+        // output the utxo index has credited to these keys.
+        for key in keys {
+            for (tx_hash, _vout, amount, height) in self
+                .index
+                .get_address_all_outputs(&self.chain_id, key)
+                .await?
+            {
+                if let Some(row) = by_hash.get_mut(&tx_hash) {
+                    if let Some(obj) = row.as_object_mut() {
+                        obj.insert(
+                            "recipient".to_string(),
+                            serde_json::Value::String(key.clone()),
+                        );
+                        obj.insert("amount".to_string(), serde_json::json!(amount));
+                    }
+                    continue;
+                }
+                let mut row = match self
+                    .index
+                    .get_transaction_by_hash(&self.chain_id, &tx_hash)
+                    .await?
+                {
+                    Some(row) => row,
+                    None => continue,
+                };
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert(
+                        "recipient".to_string(),
+                        serde_json::Value::String(key.clone()),
+                    );
+                    obj.insert("amount".to_string(), serde_json::json!(amount));
+                    obj.insert("block_height".to_string(), serde_json::json!(height));
+                }
+                by_hash.insert(tx_hash, row);
             }
         }
         let mut rows: Vec<serde_json::Value> = by_hash.into_values().collect();
@@ -264,17 +302,39 @@ impl AddressEvidenceAdapter for ArchiveAddressEvidence {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
-                let matched = expected_keys
+                let mut matched = expected_keys
                     .iter()
                     .any(|k| k.eq_ignore_ascii_case(&recipient_hex));
+                let mut amount = Self::row_amount(&row).max(0) as u64;
+                // A transfer may be a later vout of a batched tx; the
+                // tx-level recipient/amount describe the first output.
+                if let Ok(outputs) = self
+                    .index
+                    .get_address_all_outputs(&self.chain_id, expected_to)
+                    .await
+                {
+                    if let Some((_, _, out_amount, _)) =
+                        outputs.iter().find(|(hash, ..)| hash == clean)
+                    {
+                        matched = true;
+                        amount = *out_amount;
+                    }
+                }
                 let from =
                     Self::decode_address(row.get("sender").and_then(|v| v.as_str()).unwrap_or(""));
-                let to = Self::decode_address(&recipient_hex);
+                let to = if matched {
+                    // A match may come from a later vout while the row's
+                    // recipient is the first output — report the address
+                    // the caller asked to verify.
+                    expected_to.to_string()
+                } else {
+                    Self::decode_address(&recipient_hex)
+                };
                 Ok(AddressTransferEvidence {
                     txid: clean.to_string(),
                     from_address: from,
                     to_address: to,
-                    amount_satoshis: Self::row_amount(&row).max(0) as u64,
+                    amount_satoshis: amount,
                     block_height: Some(Self::row_height(&row)),
                     timestamp: None,
                     confirmed: true,

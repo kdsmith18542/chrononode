@@ -1,4 +1,4 @@
-//! Lucky Lode adapter (ChronoNode v2): archive EmberHash blocks from a
+//! Lucky Lode adapter (ChronoNode v2): archive LuckyHash blocks from a
 //! verusd-family node's JSON-RPC.
 //!
 //! Wire shape is the Bitcoin-family RPC the forked node already speaks
@@ -6,45 +6,41 @@
 //! specifics carried into the canonical model:
 //!
 //! - `chain_id = "luckylode"`, `block_model = Utxo`,
-//! - `hash_algorithm = "emberhash"` (not sha256d — the PoW digest binds
-//!   header + height via the EmberHash salt),
+//! - `hash_algorithm = "luckyhash"` (not sha256d — the PoW digest binds
+//!   header + height via the LuckyHash salt),
 //! - block-level `nonce`/`bits`/`version` kept in `extra_data` for the
 //!   explorer/forensics surfaces.
 //!
 //! ## Game events (jackpot + Lucky Pot)
 //!
-//! Beyond plain UTXO archival, the adapter emits Lucky Lode game events as
-//! `ChronoEvent`s (see `docs/proof-model.md` sibling `ChronoEvent`):
+//! Consensus since 2026-10-14: the draw is **pre-committed**, not the
+//! block's PoW digest. For height `h` with parent `P`:
 //!
-//! - `jackpot` — block digest `< T / jackpot_divisor` (spec 100). Pure
-//!   header math: the adapter recomputes it from `block_hash` + `bits`
-//!   (`lm-pow::meets_target` discipline), so it needs no node trust.
-//! - `lucky_pot` — a pot event at this height: per the node's own
-//!   accounting (`nLuckyDrought == 0` from `getjackpotinfo [height]`), which
-//!   covers both digest draws (`digest < T / pot_divisor`, spec 1000) and
-//!   pity-timer forced splashes (drought cap 4320). Tier comes from
-//!   `digest mod 100` (0–69 → 1/10, 70–94 → 1/4, 95–99 → 1/2).
+//! ```text
+//! digest = SHA256D(P.internal_bytes || h as u32 LE)
+//! jackpot  iff digest < MAX / jackpot_divisor      (MAX = 2^256-1)
+//! pot      iff digest < MAX / pot_divisor
+//! tier     =  digest mod 100  (0-69 -> 1/10, 70-94 -> 1/4, 95-99 -> 1/2)
+//! ```
 //!
-//! Because `pot_divisor (1000) > jackpot_divisor (100)`, a pot draw is
-//! always also a jackpot block — events are emitted jackpot-first, matching
-//! the node's canonical attribution order.
+//! The parent hash is fixed before grinding, so a block builder knows the
+//! draw class at template time and can attach the claim — which is why the
+//! pool claims every find. PoW-only: PoS blocks never emit game events.
+//! The node's per-height `getjackpotinfo` `drought` (0 == a pot event at
+//! that height) is used only to detect pity-timer splashes, which no draw
+//! reveals; regular pot events and the tier come from the digest.
 //!
-//! Rules live in the node's executable spec (`lm-rewards` `pot.rs` /
-//! `reserve.rs`) and are enforced in `verus/src/main.cpp` (`ConnectBlock`
-//! payout path). Note: the lottery spec doc (`docs/06`) predates the Lucky
-//! Pot; the current source of truth is the node + `lm-rewards`.
-//!
-//! Per-height game state (`reserve`, `pot`, `drought`, effective divisors)
-//! comes from `getjackpotinfo [height]` and rides in `extra_data["game"]`.
-//! Nodes predating that RPC still archive: the call degrades to `None`
-//! (logged, `extra_data["game"]["jackpotinfo"] = false`) and jackpot events
-//! still emit from header math alone. Disable with `game_events = false`
-//! to skip the extra RPC and the events.
+//! Per-height game state (`reserve`, `pot`, `drought`, effective divisors,
+//! faucet/prize/dev balances) comes from `getjackpotinfo [height]` and
+//! rides in `extra_data["game_state"]`. Nodes predating that RPC still
+//! archive: the call degrades to `None` (logged) and draw math still
+//! emits jackpot/pot events. Disable with `game_events = false` to skip
+//! the extra RPC and the events.
 //!
 //! Coinbase layout: consensus pays `normal + jackpot_bonus + pot_splash`
 //! to the finder in the coinbase (output split is miner policy); levy
-//! splits 4/1 jackpot-reserve/pot, reserve cap 50R (overflow → league
-//! pool), pot cap 200R (overflow burns).
+//! splits 4/1 jackpot-reserve/pot, reserve cap 50R (overflow -> Prize
+//! Fund), pot cap 200R (overflow burns).
 //!
 //! Config (registry id `luckylode`):
 //! ```toml
@@ -62,6 +58,7 @@ use chrononode_core::{
     BlockModel, ChainAdapter, ChronoBlock, ChronoEvent, ChronoTx, CoreError, Result,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 const MAX_RETRIES: u32 = 5;
@@ -137,7 +134,7 @@ fn default_jackpot_divisor() -> u64 {
 /// Game draws decoded from a block header (+ optional node game state).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct DrawFlags {
-    /// `digest < T / jackpotdivisor` (spec 100).
+    /// `precommitted_digest < MAX / jackpotdivisor` (spec 100).
     pub jackpot: bool,
     /// Pot event per the node's own accounting (`drought == 0`), or —
     /// when `getjackpotinfo` is unavailable — digest math alone.
@@ -148,28 +145,24 @@ pub struct DrawFlags {
     pub pot_pity: Option<bool>,
 }
 
-/// Compact `nBits` (Bitcoin-family encoding) → 256-bit target, big-endian:
-/// `target = mantissa * 256^(exponent - 3)`.
-fn target_from_bits(bits: u32) -> Option<[u8; 32]> {
-    let exponent = (bits >> 24) as usize;
-    let mantissa = bits & 0x00ff_ffff;
-    if exponent > 32 || mantissa == 0 {
+/// Pre-committed draw digest (doc 06 rev 1.2), byte-for-byte the node's
+/// `lucky_draw::Digest`: SHA256D over the parent hash's *internal*
+/// (serialized) bytes || height LE32, read as a big-endian 256-bit
+/// integer. JSON gives the parent in display order, so reverse it.
+fn precommitted_digest(prev_display_hex: &str, height: u64) -> Option<[u8; 32]> {
+    let mut prev = LuckyLodeAdapter::decode_hex_safe(prev_display_hex);
+    if prev.len() != 32 {
         return None;
     }
-    let mut target = [0u8; 32];
-    if exponent <= 3 {
-        // Negative-shift case: mantissa >> (24 - 8*exponent).
-        let shift = (3 - exponent) * 8;
-        let value = mantissa >> shift;
-        target[28..].copy_from_slice(&value.to_be_bytes());
-    } else {
-        // The mantissa's low byte lands at 32 - (exponent - 3) - 1.
-        let start = 32 - exponent;
-        target[start] = (mantissa >> 16) as u8;
-        target[start + 1] = (mantissa >> 8) as u8;
-        target[start + 2] = mantissa as u8;
-    }
-    Some(target)
+    prev.reverse();
+    let mut buf = [0u8; 36];
+    buf[..32].copy_from_slice(&prev);
+    buf[32..36].copy_from_slice(&(height as u32).to_le_bytes());
+    let first = Sha256::digest(buf);
+    let second = Sha256::digest(first);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&second);
+    Some(out)
 }
 
 /// Big-endian 256-bit `a < b`.
@@ -191,28 +184,22 @@ fn div_mod_small(value: &[u8; 32], divisor: u64) -> ([u8; 32], u64) {
     (quotient, remainder)
 }
 
-/// Digest draws from a block header alone (EmberHash digest == block hash).
-/// Tier is `digest mod 100`, the same roll the node feeds the pot tiers.
-fn digest_draws(
-    block_hash: &[u8],
-    bits: u32,
+/// Draw class from the pre-committed digest: jackpot/pot bands are
+/// `MAX / divisor` (the node's threshold), tier is `digest mod 100`.
+fn draw_class(
+    digest: &[u8; 32],
     jackpot_divisor: u64,
     pot_divisor: u64,
-) -> Option<(bool, bool, u64)> {
-    if block_hash.len() != 32 {
-        return None;
-    }
-    let mut hash = [0u8; 32];
-    hash.copy_from_slice(block_hash);
-    let target = target_from_bits(bits)?;
-    let (jackpot_threshold, _) = div_mod_small(&target, jackpot_divisor);
-    let (pot_threshold, _) = div_mod_small(&target, pot_divisor);
-    let (_, tier) = div_mod_small(&hash, 100);
-    Some((
-        lt_be(&hash, &jackpot_threshold),
-        lt_be(&hash, &pot_threshold),
+) -> (bool, bool, u64) {
+    let max = [0xffu8; 32];
+    let (jackpot_threshold, _) = div_mod_small(&max, jackpot_divisor.max(1));
+    let (pot_threshold, _) = div_mod_small(&max, pot_divisor.max(1));
+    let (_, tier) = div_mod_small(digest, 100);
+    (
+        lt_be(digest, &jackpot_threshold),
+        lt_be(digest, &pot_threshold),
         tier,
-    ))
+    )
 }
 
 /// Pot payout fraction for a tier roll (mirror of `lm-rewards::pot`).
@@ -237,6 +224,9 @@ struct LlRpcBlock {
     nonce: Option<serde_json::Value>,
     #[serde(default)]
     bits: Option<String>,
+    /// The fork reports PoS blocks explicitly; draws are PoW-only.
+    #[serde(default)]
+    pos: bool,
     #[serde(default)]
     tx: Vec<LlRpcTx>,
 }
@@ -262,6 +252,9 @@ struct LlRpcVin {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct LlRpcVout {
     value: serde_json::Value,
+    /// Exact base-unit amount when the node provides it (it does).
+    #[serde(rename = "valueSat", default)]
+    value_sat: Option<u64>,
     #[serde(rename = "scriptPubKey")]
     script_pub_key: LlRpcScriptPubKey,
 }
@@ -470,7 +463,10 @@ impl LuckyLodeAdapter {
                 let total: u64 = tx
                     .vout
                     .iter()
-                    .map(|o| Self::rpc_value_to_base(&o.value))
+                    .map(|o| {
+                        o.value_sat
+                            .unwrap_or_else(|| Self::rpc_value_to_base(&o.value))
+                    })
                     .sum();
 
                 let extra_data = serde_json::to_vec(&serde_json::json!({
@@ -502,6 +498,7 @@ impl LuckyLodeAdapter {
             "version": block.version,
             "nonce": block.nonce,
             "bits": block.bits,
+            "pos": block.pos,
         });
 
         let events = if self.game_events {
@@ -529,24 +526,24 @@ impl LuckyLodeAdapter {
             prev_hash,
             timestamp: block.time,
             block_model: "Utxo".to_string(),
-            hash_algorithm: "emberhash".to_string(),
+            hash_algorithm: "luckyhash".to_string(),
             transactions,
             events,
             extra_data: serde_json::to_vec(&extra).unwrap_or_default(),
         }
     }
 
-    /// Header math + node game state → draw flags. Header math is
-    /// authoritative for jackpot-ness and the tier roll; the node's
-    /// `drought` counter is authoritative for pot events (it alone sees
-    /// pity-timer forced splashes, which no header reveals).
+    /// Pre-committed draw + node game state -> draw flags. The digest
+    /// (parent hash + height) is authoritative for jackpot-ness, pot-ness
+    /// and the tier; the node's `drought` counter adds pity-timer forced
+    /// splashes, which no draw reveals. PoS blocks never claim.
     fn decode_draws(&self, block: &LlRpcBlock, jackpot: Option<&JackpotInfo>) -> DrawFlags {
-        let bits = block
-            .bits
-            .as_deref()
-            .and_then(|b| u32::from_str_radix(b.trim_start_matches("0x"), 16).ok())
-            .unwrap_or(0);
-        let hash = Self::decode_hex_safe(&block.hash);
+        let mut flags = DrawFlags::default();
+        // Genesis has no parent and its initial drought is 0; neither is a
+        // game event. Draws start at height 1.
+        if block.pos || block.height == 0 {
+            return flags;
+        }
         let jackpot_divisor = jackpot
             .map(|j| j.jackpotdivisor)
             .filter(|d| *d > 0)
@@ -555,33 +552,33 @@ impl LuckyLodeAdapter {
             .map(|j| j.potdivisor)
             .filter(|d| *d > 0)
             .unwrap_or_else(default_pot_divisor);
-        let digest = digest_draws(&hash, bits, jackpot_divisor, pot_divisor);
+        let digest = block
+            .previousblockhash
+            .as_deref()
+            .and_then(|prev| precommitted_digest(prev, block.height));
 
-        let mut flags = DrawFlags::default();
-        match digest {
-            Some((jackpot_draw, pot_draw, tier)) => {
-                flags.jackpot = jackpot_draw;
-                flags.pot_tier = Some(tier);
-                match jackpot {
-                    // Node accounting wins: drought == 0 means a pot event
-                    // happened at this height (digest draw or pity splash).
-                    Some(ji) => {
-                        flags.pot_event = ji.drought == 0;
-                        flags.pot_pity = Some(flags.pot_event && !pot_draw);
-                    }
-                    // No per-height view: digest math only.
-                    None => {
-                        flags.pot_event = pot_draw;
-                        flags.pot_pity = Some(false);
-                    }
-                }
+        let Some(digest) = digest else {
+            // Undecodable header: trust only the node's drought.
+            if let Some(ji) = jackpot {
+                flags.pot_event = ji.drought == 0;
+                flags.pot_pity = None;
             }
+            return flags;
+        };
+        let (jackpot_draw, pot_draw, tier) = draw_class(&digest, jackpot_divisor, pot_divisor);
+        flags.jackpot = jackpot_draw;
+        flags.pot_tier = Some(tier);
+        match jackpot {
+            // Node accounting adds pity splashes; a regular draw is still
+            // authoritative for the tier.
+            Some(ji) => {
+                flags.pot_event = pot_draw || ji.drought == 0;
+                flags.pot_pity = Some(ji.drought == 0 && !pot_draw);
+            }
+            // No per-height view: draw math only.
             None => {
-                // Undecodable header (bad bits/hash): trust only the node.
-                if let Some(ji) = jackpot {
-                    flags.pot_event = ji.drought == 0;
-                    flags.pot_pity = None;
-                }
+                flags.pot_event = pot_draw;
+                flags.pot_pity = Some(false);
             }
         }
         flags
@@ -599,7 +596,7 @@ impl LuckyLodeAdapter {
                 event_index: 0,
                 payload: serde_json::to_vec(&serde_json::json!({
                     "jackpot": true,
-                    "rule": "digest < T / jackpotdivisor",
+                    "rule": "precommitted digest < MAX / jackpotdivisor",
                 }))
                 .unwrap_or_default(),
             });
@@ -620,7 +617,7 @@ impl LuckyLodeAdapter {
                     "tier": tier,
                     "tier_fraction": pot_tier_fraction(tier),
                     "pity": draws.pot_pity.unwrap_or(false),
-                    "rule": "drought reset by node accounting",
+                    "rule": "precommitted draw or node drought reset (pity)",
                 }))
                 .unwrap_or_default(),
             });
@@ -733,9 +730,9 @@ mod tests {
     fn fixture_block() -> LlRpcBlock {
         serde_json::from_value(serde_json::json!({
             "hash": "000000a683fc4498fb7f8d96da7c78b21306286fd4c04052f4f8b47bd12c6403",
-            "height": 21,
+            "height": 108,
             "time": 1791798179,
-            "previousblockhash": "00007aea92b281c95f20a8f307a8c53b83a310c3211ac42d4af3905ed5eefa33",
+            "previousblockhash": "2222222222222222222222222222222222222222222222222222222222222222",
             "version": 4,
             "nonce": "000000000000000000000000000000000000000000000000000000000000e5c3",
             "bits": "1f00ffff",
@@ -761,8 +758,8 @@ mod tests {
         let adapter = LuckyLodeAdapter::new_rpc("http://127.0.0.1:18888", None, None);
         let block = adapter.parse_block(&fixture_block(), None);
         assert_eq!(block.chain_id, "luckylode");
-        assert_eq!(block.height, 21);
-        assert_eq!(block.hash_algorithm, "emberhash");
+        assert_eq!(block.height, 108);
+        assert_eq!(block.hash_algorithm, "luckyhash");
         assert_eq!(block.block_model, "Utxo");
         assert_eq!(
             block.block_hash_hex(),
@@ -770,7 +767,7 @@ mod tests {
         );
         assert_eq!(
             block.prev_hash_hex(),
-            "00007aea92b281c95f20a8f307a8c53b83a310c3211ac42d4af3905ed5eefa33"
+            "2222222222222222222222222222222222222222222222222222222222222222"
         );
         assert_eq!(block.timestamp, 1791798179);
         // The J1 jackpot coinbase: 0.76 normal + 0.4399999 bonus claims.
@@ -784,13 +781,13 @@ mod tests {
             serde_json::from_slice(&block.extra_data).expect("extra json");
         assert_eq!(extra["bits"], "1f00ffff");
         assert_eq!(extra["version"], 4);
-        // Game events default on. Under regtest bits 1f00ffff:
-        // T/100 = 000000028f.., T/1000 = 0000000041.. — the fixture digest
-        // 000000a683.. clears the jackpot threshold but not the pot one, so
-        // header-only fallback sees a jackpot draw and no pot draw.
+        assert_eq!(extra["pos"], false);
+        // Known pre-committed vector: prev 0x22*32 at height 108 is a
+        // jackpot draw (tier 87) and not a pot draw.
         assert_eq!(extra["game"]["jackpot"], true);
         assert_eq!(extra["game"]["pot_event"], false);
         assert_eq!(extra["game"]["pot_pity"], false);
+        assert_eq!(extra["game"]["pot_tier"], 87);
         assert!(extra["game_state"].is_null()); // no node getjackpotinfo in unit path
         let event_types: Vec<&str> = block.events.iter().map(|e| e.event_type.as_str()).collect();
         assert_eq!(event_types, vec!["jackpot"]);
@@ -798,54 +795,26 @@ mod tests {
     }
 
     #[test]
-    fn target_from_bits_matches_compact_encoding() {
-        // Regtest 1f00ffff: 0xffff * 256^(0x1f - 3) = 0x0000ffff << 224.
-        let t = target_from_bits(0x1f00ffff).expect("target");
-        assert_eq!(t[0], 0);
-        assert_eq!(t[1], 0x00);
-        assert_eq!(t[2], 0xff);
-        assert_eq!(t[3], 0xff);
-        assert_eq!(&t[4..], &[0u8; 28]);
-        // 1d00ffff (Bitcoin genesis bits): 0xffff * 256^(0x1d - 3).
-        let t = target_from_bits(0x1d00ffff).expect("target");
-        assert_eq!(t[0], 0x00);
-        assert_eq!(t[1], 0x00);
-        assert_eq!(t[2], 0x00);
-        assert_eq!(t[3], 0x00);
-        assert_eq!(t[4], 0xff);
-        assert_eq!(t[5], 0xff);
-        assert_eq!(&t[6..], &[0u8; 26]);
-        // Degenerate exponents degrade to None.
-        assert!(target_from_bits(0x00000000).is_none());
-        assert!(target_from_bits(0x2100ffff).is_none()); // exponent 33: overflows 32 bytes
-                                                         // Exponent <= 3: mantissa >> (24 - 8*exponent).
-        let t = target_from_bits(0x0300ffff).expect("target");
-        assert_eq!(&t[28..], &0x0000_ffffu32.to_be_bytes());
-    }
-
-    #[test]
-    fn digest_draws_reads_header_math() {
-        let hash = LuckyLodeAdapter::decode_hex_safe(
-            "000000a683fc4498fb7f8d96da7c78b21306286fd4c04052f4f8b47bd12c6403",
-        );
-        let (jackpot, pot, tier) = digest_draws(&hash, 0x1f00ffff, 100, 1000).expect("draws");
+    fn precommitted_draws_match_the_node_vectors() {
+        // Vectors pinned in lm-pow::draw (and the node's DRAW KAT).
+        let prev22 = "22".repeat(32);
+        let d = precommitted_digest(&prev22, 108).expect("digest");
+        let (jackpot, pot, tier) = draw_class(&d, 100, 1000);
         assert!(jackpot);
         assert!(!pot);
-        assert!(tier < 100);
+        assert_eq!(tier, 87);
 
-        // 00000040.. < T/1000 (0000000041..): coincident jackpot + pot.
-        let hash = LuckyLodeAdapter::decode_hex_safe(
-            "0000004000000000000000000000000000000000000000000000000000000000",
-        );
-        let (jackpot, pot, _) = digest_draws(&hash, 0x1f00ffff, 100, 1000).expect("draws");
+        // 0x22*32 at 440 is nested inside the jackpot band (pot event).
+        let d = precommitted_digest(&prev22, 440).expect("digest");
+        let (jackpot, pot, tier) = draw_class(&d, 100, 1000);
         assert!(jackpot);
         assert!(pot);
+        assert_eq!(tier, 66);
 
-        // 00000300.. clears neither threshold.
-        let hash = LuckyLodeAdapter::decode_hex_safe(
-            "0000030000000000000000000000000000000000000000000000000000000000",
-        );
-        let (jackpot, pot, _) = digest_draws(&hash, 0x1f00ffff, 100, 1000).expect("draws");
+        // Symmetric 0x11*32 at 100 is not a jackpot draw.
+        let prev11 = "11".repeat(32);
+        let d = precommitted_digest(&prev11, 100).expect("digest");
+        let (jackpot, pot, _) = draw_class(&d, 100, 1000);
         assert!(!jackpot);
         assert!(!pot);
     }
@@ -857,9 +826,11 @@ mod tests {
         // Node says an event happened (drought reset to 0) while the
         // header shows no digest draw → pity-timer forced splash.
         let mut block = fixture_block();
-        block.hash = "0000030000000000000000000000000000000000000000000000000000000000".to_string();
+        block.height = 100;
+        block.previousblockhash =
+            Some("1111111111111111111111111111111111111111111111111111111111111111".to_string());
         let ji = JackpotInfo {
-            height: 21,
+            height: 100,
             blockhash: block.hash.clone(),
             drought: 0,
             pot: 5_000_000_000,
@@ -882,6 +853,19 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_slice(&parsed.events[0].payload).unwrap();
         assert_eq!(payload["pity"], true);
         assert_eq!(payload["tier_fraction"], "1/10"); // pity → tier 0
+    }
+
+    #[test]
+    fn genesis_never_emits_a_pot_event() {
+        let adapter = LuckyLodeAdapter::new_rpc("http://127.0.0.1:18888", None, None);
+        let mut block = fixture_block();
+        block.height = 0;
+        block.previousblockhash = None;
+        let ji = JackpotInfo { drought: 0, ..Default::default() };
+        let parsed = adapter.parse_block(&block, Some(&ji));
+        assert!(parsed.events.is_empty(), "genesis events: {:?}", parsed.events);
+        let extra: serde_json::Value = serde_json::from_slice(&parsed.extra_data).unwrap();
+        assert_eq!(extra["game"]["pot_event"], false);
     }
 
     #[test]

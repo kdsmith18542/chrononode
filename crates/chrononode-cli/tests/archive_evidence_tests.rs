@@ -74,6 +74,36 @@ fn luckylode_coinbase(tx_hash: u8, recipient: &str, value: f64) -> ChronoTx {
     }
 }
 
+/// Batched payout: the tx-level recipient is the first output while the
+/// watched address lands in a later vout (pool payouts, jackpot claims).
+fn luckylode_batch(tx_hash: u8, first: &str, later: &[(&str, f64)]) -> ChronoTx {
+    let mut vout = vec![serde_json::json!(
+        { "value": 1.0, "n": 0,
+          "scriptPubKey": { "addresses": [first] } }
+    )];
+    for (i, (addr, value)) in later.iter().enumerate() {
+        vout.push(serde_json::json!(
+            { "value": value, "n": i + 1,
+              "scriptPubKey": { "addresses": [addr] } }
+        ));
+    }
+    let extra = serde_json::json!({
+        "vin": [{ "txid": "00".repeat(32), "vout": 0, "sequence": 4294967295u64 }],
+        "vout": vout,
+    });
+    ChronoTx {
+        tx_hash: vec![tx_hash; 32],
+        sender: b"poolwallet".to_vec(),
+        recipient: first.as_bytes().to_vec(),
+        amount: 100_000_000,
+        nonce: 0,
+        payload: vec![],
+        gas_limit: 0,
+        gas_used: 0,
+        extra_data: serde_json::to_vec(&extra).unwrap(),
+    }
+}
+
 /// baals-style tx: sender/recipient are raw hex-decoded bytes.
 fn baals_tx(tx_hash: u8, from: &str, to: &str, amount: u64) -> ChronoTx {
     ChronoTx {
@@ -278,4 +308,57 @@ async fn activity_log_takes_precedence() {
         .expect("has activity");
     assert_eq!(activity.last_seen_block, Some(2));
     assert_eq!(activity.last_txid.as_deref(), Some(&"cc".repeat(32)[..]));
+}
+
+#[tokio::test]
+async fn luckylode_batched_payout_later_vout() {
+    let tmp = TempDir::new().unwrap();
+    let index = setup_index(&tmp).await;
+    register_chain(&index, "luckylode").await;
+    archive_block(
+        &index,
+        "luckylode",
+        5,
+        1_700_000_500,
+        vec![luckylode_batch(0xcc, "RFirstOutput", &[("RLaterVout", 2.5)])],
+    )
+    .await;
+
+    let evidence = ArchiveAddressEvidence::new("luckylode", index.clone());
+
+    // The later vout is invisible to the first-output-only tx index, but
+    // the evidence layer must still report it.
+    let txs = evidence
+        .get_address_txs("RLaterVout", 10)
+        .await
+        .expect("txs");
+    assert_eq!(txs.len(), 1);
+    assert_eq!(txs[0].txid, "cc".repeat(32));
+    assert_eq!(txs[0].block_height, Some(5));
+    assert_eq!(txs[0].value_satoshis, 250_000_000);
+
+    let summary = evidence
+        .get_address_summary("RLaterVout")
+        .await
+        .expect("summary");
+    assert_eq!(summary.tx_count, 1);
+    assert_eq!(summary.last_seen_block, Some(5));
+    assert_eq!(summary.last_txid.as_deref(), Some(&"cc".repeat(32)[..]));
+
+    let verified = evidence
+        .verify_transfer_tx(&"cc".repeat(32), "RLaterVout")
+        .await
+        .expect("verify");
+    assert!(verified.confirmed);
+    assert!(verified.matched_expected_to);
+    assert_eq!(verified.amount_satoshis, 250_000_000);
+    assert_eq!(verified.to_address, "RLaterVout");
+
+    // The sender of the batch is not the watched address: no false match.
+    let bad = evidence
+        .verify_transfer_tx(&"cc".repeat(32), "RNobody")
+        .await
+        .expect("verify");
+    assert!(bad.confirmed);
+    assert!(!bad.matched_expected_to);
 }

@@ -176,6 +176,16 @@ pub trait IndexBackend: Send + Sync {
         address: &str,
     ) -> Result<Vec<(String, u32, u64, u64)>>;
 
+    /// Every output ever credited to an address, spent or not:
+    /// (tx_hash_hex, vout_index, amount_base_units, block_height).
+    /// Unlike the tx-level sender/recipient index (first output only),
+    /// this sees batched payouts that land in later vouts.
+    async fn get_address_all_outputs(
+        &self,
+        chain_id: &str,
+        address: &str,
+    ) -> Result<Vec<(String, u32, u64, u64)>>;
+
     /// Last-seen activity over any of `address_keys` (raw strings and hex
     /// encodings): activity log first, transaction index as fallback.
     async fn get_address_last_seen(
@@ -546,6 +556,14 @@ impl IndexBackend for SqliteIndex {
         address: &str,
     ) -> Result<Vec<(String, u32, u64, u64)>> {
         SqliteIndex::get_address_utxos(self, chain_id, address).await
+    }
+
+    async fn get_address_all_outputs(
+        &self,
+        chain_id: &str,
+        address: &str,
+    ) -> Result<Vec<(String, u32, u64, u64)>> {
+        SqliteIndex::get_address_all_outputs(self, chain_id, address).await
     }
 
     async fn get_address_last_seen(
@@ -947,6 +965,14 @@ impl IndexBackend for PostgresIndex {
         address: &str,
     ) -> Result<Vec<(String, u32, u64, u64)>> {
         PostgresIndex::get_address_utxos(self, chain_id, address).await
+    }
+
+    async fn get_address_all_outputs(
+        &self,
+        chain_id: &str,
+        address: &str,
+    ) -> Result<Vec<(String, u32, u64, u64)>> {
+        PostgresIndex::get_address_all_outputs(self, chain_id, address).await
     }
 
     async fn get_address_last_seen(

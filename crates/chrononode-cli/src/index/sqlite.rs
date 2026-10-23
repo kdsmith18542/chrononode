@@ -1464,12 +1464,22 @@ impl SqliteIndex {
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
-        Ok(row.map(|(h, tx)| (h as u64, tx)))
+        if let Some((h, tx)) = row {
+            return Ok(Some((h as u64, tx)));
+        }
+        // No explicit activity entry: fall back to indexed transfers and
+        // utxo credits so dormancy still sees addresses that only ever
+        // appeared as a later output of a batched transaction.
+        Ok(self
+            .get_address_last_seen(chain_id, &keys)
+            .await?
+            .map(|ls| (ls.block_height, ls.tx_hash)))
     }
 
     /// Last-seen activity over any of `address_keys` (raw strings and hex
-    /// encodings): the watched-address activity log first, then the
-    /// transaction index as fallback.
+    /// encodings): the newest row across the watched-address activity log,
+    /// the transaction index, and the utxo credits table — batched payouts
+    /// credit later vouts that the tx-level index never sees as recipient.
     pub async fn get_address_last_seen(
         &self,
         chain_id: &str,
@@ -1479,11 +1489,23 @@ impl SqliteIndex {
         if address_keys.is_empty() {
             return Ok(None);
         }
-        // Numbered placeholders so the key list can repeat across IN clauses.
         let placeholders = (2..=address_keys.len() + 1)
             .map(|i| format!("?{}", i))
             .collect::<Vec<_>>()
             .join(", ");
+        let mut best: Option<LastSeen> = None;
+        let mut consider = |row: Option<(i64, String, Option<i64>)>| {
+            if let Some((h, tx, ts)) = row {
+                let seen = LastSeen {
+                    block_height: h as u64,
+                    tx_hash: tx,
+                    timestamp: ts.map(|t| t as u64),
+                };
+                if best.as_ref().map(|b| b.block_height).unwrap_or(0) < seen.block_height {
+                    best = Some(seen);
+                }
+            }
+        };
 
         let activity_sql = format!(
             "SELECT a.block_height, a.tx_hash_hex, b.timestamp
@@ -1499,17 +1521,12 @@ impl SqliteIndex {
         for key in address_keys {
             query = query.bind(key);
         }
-        if let Some((h, tx, ts)) = query
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?
-        {
-            return Ok(Some(LastSeen {
-                block_height: h as u64,
-                tx_hash: tx,
-                timestamp: ts.map(|t| t as u64),
-            }));
-        }
+        consider(
+            query
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?,
+        );
 
         let tx_sql = format!(
             "SELECT t.block_height, t.tx_hash_hex, b.timestamp
@@ -1524,15 +1541,37 @@ impl SqliteIndex {
         for key in address_keys {
             query = query.bind(key);
         }
-        Ok(query
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?
-            .map(|(h, tx, ts)| LastSeen {
-                block_height: h as u64,
-                tx_hash: tx,
-                timestamp: ts.map(|t| t as u64),
-            }))
+        for key in address_keys {
+            query = query.bind(key);
+        }
+        consider(
+            query
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?,
+        );
+
+        let out_sql = format!(
+            "SELECT u.block_height, u.tx_hash_hex, b.timestamp
+             FROM utxos u
+             LEFT JOIN archived_blocks b
+               ON b.chain_id = u.chain_id AND b.height = u.block_height
+             WHERE u.chain_id = ?1 AND u.address IN ({0})
+             ORDER BY u.block_height DESC LIMIT 1",
+            placeholders
+        );
+        let mut query = sqlx::query_as::<_, (i64, String, Option<i64>)>(&out_sql).bind(chain_id);
+        for key in address_keys {
+            query = query.bind(key);
+        }
+        consider(
+            query
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?,
+        );
+
+        Ok(best)
     }
 
     /// Unspent outputs credited to an address (by raw string key).
@@ -1544,6 +1583,30 @@ impl SqliteIndex {
         let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
             "SELECT tx_hash_hex, vout_index, amount, block_height FROM utxos
              WHERE chain_id = ? AND address = ? AND spent_block_height IS NULL
+             ORDER BY block_height DESC",
+        )
+        .bind(chain_id)
+        .bind(address)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|(tx, vout, amount, h)| (tx, vout as u32, amount as u64, h as u64))
+            .collect())
+    }
+
+    /// Every output ever credited to an address, spent or not. Unlike the
+    /// tx-level sender/recipient index (first output only), this sees
+    /// batched payouts that land in later vouts.
+    pub async fn get_address_all_outputs(
+        &self,
+        chain_id: &str,
+        address: &str,
+    ) -> Result<Vec<(String, u32, u64, u64)>> {
+        let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+            "SELECT tx_hash_hex, vout_index, amount, block_height FROM utxos
+             WHERE chain_id = ? AND address = ?
              ORDER BY block_height DESC",
         )
         .bind(chain_id)

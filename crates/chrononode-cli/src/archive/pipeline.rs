@@ -186,6 +186,26 @@ impl ArchivePipeline {
                     tracing::warn!("Failed to record recipient activity: {}", e);
                 }
             }
+
+            // Batched payouts put the watched address in a later vout while
+            // the tx-level recipient is the first output. Record activity for
+            // every output address the adapter captured.
+            for address in extra_output_addresses(tx) {
+                if self
+                    .index
+                    .is_address_watched(chain_id, &address)
+                    .await
+                    .unwrap_or(false)
+                {
+                    if let Err(e) = self
+                        .index
+                        .record_activity(chain_id, &address, height, &tx_hash_hex)
+                        .await
+                    {
+                        tracing::warn!("Failed to record output activity: {}", e);
+                    }
+                }
+            }
         }
 
         // Trigger block pruning logic based on configuration
@@ -326,5 +346,77 @@ impl ArchivePipeline {
             .by_hash
             .insert(cache_key, Arc::new(block.clone()));
         Ok(block)
+    }
+}
+
+/// Addresses from every output in the adapter's `extra_data` JSON.
+fn extra_output_addresses(tx: &chrononode_core::ChronoTx) -> Vec<String> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&tx.extra_data) else {
+        return Vec::new();
+    };
+    let Some(vout) = value.get("vout").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut addresses = Vec::new();
+    for output in vout {
+        let Some(spk) = output.get("scriptPubKey") else {
+            continue;
+        };
+        if let Some(address) = spk.get("address").and_then(|v| v.as_str()) {
+            addresses.push(address.to_string());
+        }
+        if let Some(list) = spk.get("addresses").and_then(|v| v.as_array()) {
+            for address in list {
+                if let Some(address) = address.as_str() {
+                    addresses.push(address.to_string());
+                }
+            }
+        }
+    }
+    addresses.sort();
+    addresses.dedup();
+    addresses
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tx_with_extra(extra: serde_json::Value) -> chrononode_core::ChronoTx {
+        chrononode_core::ChronoTx {
+            tx_hash: vec![0u8; 32],
+            sender: vec![],
+            recipient: vec![],
+            amount: 0,
+            nonce: 0,
+            payload: vec![],
+            gas_limit: 0,
+            gas_used: 0,
+            extra_data: serde_json::to_vec(&extra).unwrap(),
+        }
+    }
+
+    #[test]
+    fn extra_output_addresses_collects_every_vout() {
+        let tx = tx_with_extra(serde_json::json!({
+            "vout": [
+                { "n": 0, "scriptPubKey": { "addresses": ["RFirst"] } },
+                { "n": 1, "scriptPubKey": { "address": "RSingle", "addresses": ["RSingle"] } },
+                { "n": 2, "scriptPubKey": { "addresses": ["RSecond", "RFirst"] } },
+                { "n": 3, "scriptPubKey": {} },
+            ]
+        }));
+        assert_eq!(
+            extra_output_addresses(&tx),
+            vec!["RFirst".to_string(), "RSecond".to_string(), "RSingle".to_string()]
+        );
+    }
+
+    #[test]
+    fn extra_output_addresses_tolerates_missing_or_invalid_extra() {
+        let mut tx = tx_with_extra(serde_json::json!({}));
+        assert!(extra_output_addresses(&tx).is_empty());
+        tx.extra_data = b"not json".to_vec();
+        assert!(extra_output_addresses(&tx).is_empty());
     }
 }
