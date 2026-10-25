@@ -186,11 +186,7 @@ fn div_mod_small(value: &[u8; 32], divisor: u64) -> ([u8; 32], u64) {
 
 /// Draw class from the pre-committed digest: jackpot/pot bands are
 /// `MAX / divisor` (the node's threshold), tier is `digest mod 100`.
-fn draw_class(
-    digest: &[u8; 32],
-    jackpot_divisor: u64,
-    pot_divisor: u64,
-) -> (bool, bool, u64) {
+fn draw_class(digest: &[u8; 32], jackpot_divisor: u64, pot_divisor: u64) -> (bool, bool, u64) {
     let max = [0xffu8; 32];
     let (jackpot_threshold, _) = div_mod_small(&max, jackpot_divisor.max(1));
     let (pot_threshold, _) = div_mod_small(&max, pot_divisor.max(1));
@@ -306,6 +302,41 @@ impl LuckyLodeAdapter {
 
     pub fn game_events(&self) -> bool {
         self.game_events
+    }
+
+    /// Parse an AuxPoW commitment from a parent (Lucky Lode) coinbase
+    /// scriptSig. The commitment is the trailing 44 bytes:
+    ///   magic(4) = "LLMM" (0x4c 0x4c 0x4d 0x4d)
+    ///   chain_id(4)
+    ///   aux_root(32)
+    ///   tree_size(4, little-endian)
+    /// Returns `(chain_id, aux_root, tree_size)` when present and well-formed,
+    /// or `None` when the coinbase carries no commitment (non-merged block).
+    pub fn parse_coinbase_commitment(coinbase_hex: &str) -> Option<(Vec<u8>, Vec<u8>, u32)> {
+        let bytes = Self::decode_hex_safe(coinbase_hex);
+        if bytes.len() < 44 {
+            return None;
+        }
+        let start = bytes.len() - 44;
+        if bytes[start] != 0x4c
+            || bytes[start + 1] != 0x4c
+            || bytes[start + 2] != 0x4d
+            || bytes[start + 3] != 0x4d
+        {
+            return None;
+        }
+        let chain_id = bytes[start + 4..start + 8].to_vec();
+        let aux_root = bytes[start + 8..start + 40].to_vec();
+        let tree_size = u32::from_le_bytes([
+            bytes[start + 40],
+            bytes[start + 41],
+            bytes[start + 42],
+            bytes[start + 43],
+        ]);
+        if tree_size == 0 || tree_size > 64 {
+            return None;
+        }
+        Some((chain_id, aux_root, tree_size))
     }
 
     async fn rpc_call<T: DeserializeOwned>(
@@ -517,6 +548,28 @@ impl LuckyLodeAdapter {
         } else {
             vec![]
         };
+
+        // Merged-mining: extract AuxPoW commitment from the coinbase (parent side).
+        if let Some(tx0) = block.tx.first() {
+            if let Some(vin0) = tx0.vin.first() {
+                if let Some(cb) = &vin0.coinbase {
+                    if let Some((chain_id, aux_root, tree_size)) =
+                        Self::parse_coinbase_commitment(cb)
+                    {
+                        if let Some(obj) = extra.as_object_mut() {
+                            obj.insert(
+                                "auxpow_commitment".to_string(),
+                                serde_json::json!({
+                                    "chain_id": hex::encode(&chain_id),
+                                    "aux_root": hex::encode(&aux_root),
+                                    "tree_size": tree_size,
+                                }),
+                            );
+                        }
+                    }
+                }
+            }
+        }
 
         ChronoBlock {
             schema_version: 1,
@@ -861,9 +914,16 @@ mod tests {
         let mut block = fixture_block();
         block.height = 0;
         block.previousblockhash = None;
-        let ji = JackpotInfo { drought: 0, ..Default::default() };
+        let ji = JackpotInfo {
+            drought: 0,
+            ..Default::default()
+        };
         let parsed = adapter.parse_block(&block, Some(&ji));
-        assert!(parsed.events.is_empty(), "genesis events: {:?}", parsed.events);
+        assert!(
+            parsed.events.is_empty(),
+            "genesis events: {:?}",
+            parsed.events
+        );
         let extra: serde_json::Value = serde_json::from_slice(&parsed.extra_data).unwrap();
         assert_eq!(extra["game"]["pot_event"], false);
     }
@@ -949,5 +1009,28 @@ mod tests {
         )
         .expect("valid config");
         assert_eq!(adapter.chain_id(), "luckylode");
+    }
+
+    #[test]
+    fn parse_coinbase_commitment_extracts_trailing_fields() {
+        // Build a scriptSig whose trailing 44 bytes are the LLMM commitment.
+        let mut ss = vec![0x03u8, 0x01, 0x02, 0x03]; // some leading bytes
+        ss.extend_from_slice(&[0x4c, 0x4c, 0x4d, 0x4d]); // magic
+        ss.extend_from_slice(&[0xdb, 0x70, 0xf1, 0x3e]); // chain_id
+        ss.extend_from_slice(&[7u8; 32]); // aux_root
+        ss.extend_from_slice(&10u32.to_le_bytes()); // tree_size
+        let hex = hex::encode(&ss);
+        let (chain_id, aux_root, tree_size) =
+            LuckyLodeAdapter::parse_coinbase_commitment(&hex).unwrap();
+        assert_eq!(chain_id, vec![0xdb, 0x70, 0xf1, 0x3e]);
+        assert_eq!(aux_root, vec![7u8; 32]);
+        assert_eq!(tree_size, 10);
+    }
+
+    #[test]
+    fn parse_coinbase_commitment_none_without_magic() {
+        let ss = vec![0x03u8, 0x01, 0x02, 0x03, 0x00, 0x00];
+        let hex = hex::encode(&ss);
+        assert!(LuckyLodeAdapter::parse_coinbase_commitment(&hex).is_none());
     }
 }

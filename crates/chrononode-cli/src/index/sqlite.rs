@@ -15,6 +15,22 @@ pub type LatestCheckpointRow = (String, i64, i64, Vec<u8>, Option<Vec<u8>>, Opti
 
 pub type AttestationRow = (String, i64, Option<String>, String, Option<i64>);
 
+pub type MergeLinkRow = (
+    String,      // child_chain_id
+    i64,         // child_height
+    String,      // child_block_hash (hex)
+    String,      // parent_chain_id
+    Option<i64>, // parent_height
+    String,      // parent_block_hash (hex)
+    String,      // commitment_root (hex)
+    i64,         // tree_size
+    String,      // branch (JSON array of hex)
+    String,      // proof_type
+    i64,         // parent_on_chain (0/1)
+    String,      // status
+    i64,         // created_at
+);
+
 pub struct SqliteIndex {
     pool: SqlitePool,
 }
@@ -347,6 +363,50 @@ impl SqliteIndex {
         .execute(&self.pool)
         .await
         .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS merge_links (
+                child_chain_id TEXT NOT NULL,
+                child_height INTEGER NOT NULL,
+                child_block_hash TEXT NOT NULL,
+                parent_chain_id TEXT NOT NULL,
+                parent_height INTEGER,
+                parent_block_hash TEXT NOT NULL,
+                commitment_root TEXT NOT NULL,
+                tree_size INTEGER NOT NULL DEFAULT 0,
+                branch TEXT NOT NULL DEFAULT '[]',
+                proof_type TEXT NOT NULL DEFAULT 'auxpow',
+                parent_on_chain INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'parsed',
+                zk_proof TEXT,
+                public_inputs TEXT,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (child_chain_id, child_height, parent_chain_id)
+            )",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_merge_links_parent ON merge_links (parent_chain_id, parent_height)",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_merge_links_status ON merge_links (status)")
+            .execute(&self.pool)
+            .await
+            .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+
+        // Idempotent column additions for pre-existing merge_links tables.
+        let _ = sqlx::query("ALTER TABLE merge_links ADD COLUMN zk_proof TEXT")
+            .execute(&self.pool)
+            .await;
+        let _ = sqlx::query("ALTER TABLE merge_links ADD COLUMN public_inputs TEXT")
+            .execute(&self.pool)
+            .await;
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS legacy_claims (
@@ -1738,5 +1798,160 @@ impl SqliteIndex {
                 .await
                 .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
         Ok(row.is_some())
+    }
+
+    // ---- merged-mining (merge_links) ----
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert_merge_link(
+        &self,
+        child_chain_id: &str,
+        child_height: u64,
+        child_block_hash: &str,
+        parent_chain_id: &str,
+        parent_height: Option<u64>,
+        parent_block_hash: &str,
+        commitment_root: &str,
+        tree_size: u64,
+        branch: &str,
+        proof_type: &str,
+        parent_on_chain: bool,
+        status: &str,
+    ) -> Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        sqlx::query(
+            "INSERT INTO merge_links (
+                child_chain_id, child_height, child_block_hash, parent_chain_id,
+                parent_height, parent_block_hash, commitment_root, tree_size,
+                branch, proof_type, parent_on_chain, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (child_chain_id, child_height, parent_chain_id) DO UPDATE SET
+                child_block_hash = excluded.child_block_hash,
+                parent_height = excluded.parent_height,
+                parent_block_hash = excluded.parent_block_hash,
+                commitment_root = excluded.commitment_root,
+                tree_size = excluded.tree_size,
+                branch = excluded.branch,
+                proof_type = excluded.proof_type,
+                parent_on_chain = excluded.parent_on_chain,
+                status = excluded.status",
+        )
+        .bind(child_chain_id)
+        .bind(child_height as i64)
+        .bind(child_block_hash)
+        .bind(parent_chain_id)
+        .bind(parent_height.map(|h| h as i64))
+        .bind(parent_block_hash)
+        .bind(commitment_root)
+        .bind(tree_size as i64)
+        .bind(branch)
+        .bind(proof_type)
+        .bind(if parent_on_chain { 1 } else { 0 })
+        .bind(status)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub async fn get_merge_links_by_child(
+        &self,
+        child_chain_id: &str,
+        child_height: u64,
+    ) -> Result<Vec<MergeLinkRow>> {
+        let rows = sqlx::query_as::<_, MergeLinkRow>(
+            "SELECT child_chain_id, child_height, child_block_hash, parent_chain_id,
+                    parent_height, parent_block_hash, commitment_root, tree_size,
+                    branch, proof_type, parent_on_chain, status, created_at
+             FROM merge_links
+             WHERE child_chain_id = ? AND child_height = ?",
+        )
+        .bind(child_chain_id)
+        .bind(child_height as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        Ok(rows)
+    }
+
+    pub async fn get_merge_links_by_parent(
+        &self,
+        parent_chain_id: &str,
+        parent_height: u64,
+    ) -> Result<Vec<MergeLinkRow>> {
+        let rows = sqlx::query_as::<_, MergeLinkRow>(
+            "SELECT child_chain_id, child_height, child_block_hash, parent_chain_id,
+                    parent_height, parent_block_hash, commitment_root, tree_size,
+                    branch, proof_type, parent_on_chain, status, created_at
+             FROM merge_links
+             WHERE parent_chain_id = ? AND parent_height = ?",
+        )
+        .bind(parent_chain_id)
+        .bind(parent_height as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        Ok(rows)
+    }
+
+    pub async fn update_merge_link_status(
+        &self,
+        child_chain_id: &str,
+        child_height: u64,
+        parent_chain_id: &str,
+        status: &str,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE merge_links SET status = ? WHERE child_chain_id = ? AND child_height = ? AND parent_chain_id = ?",
+        )
+        .bind(status)
+        .bind(child_chain_id)
+        .bind(child_height as i64)
+        .bind(parent_chain_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub async fn mark_merge_link_parent_on_chain(
+        &self,
+        child_chain_id: &str,
+        child_height: u64,
+        parent_chain_id: &str,
+        parent_on_chain: bool,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE merge_links SET parent_on_chain = ? WHERE child_chain_id = ? AND child_height = ? AND parent_chain_id = ?",
+        )
+        .bind(if parent_on_chain { 1 } else { 0 })
+        .bind(child_chain_id)
+        .bind(child_height as i64)
+        .bind(parent_chain_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub async fn list_merge_links(&self, limit: u64, offset: u64) -> Result<Vec<MergeLinkRow>> {
+        let rows = sqlx::query_as::<_, MergeLinkRow>(
+            "SELECT child_chain_id, child_height, child_block_hash, parent_chain_id,
+                    parent_height, parent_block_hash, commitment_root, tree_size,
+                    branch, proof_type, parent_on_chain, status, created_at
+             FROM merge_links
+             ORDER BY created_at DESC
+             LIMIT ? OFFSET ?",
+        )
+        .bind(limit as i64)
+        .bind(offset as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        Ok(rows)
     }
 }

@@ -320,7 +320,11 @@ async fn luckylode_batched_payout_later_vout() {
         "luckylode",
         5,
         1_700_000_500,
-        vec![luckylode_batch(0xcc, "RFirstOutput", &[("RLaterVout", 2.5)])],
+        vec![luckylode_batch(
+            0xcc,
+            "RFirstOutput",
+            &[("RLaterVout", 2.5)],
+        )],
     )
     .await;
 

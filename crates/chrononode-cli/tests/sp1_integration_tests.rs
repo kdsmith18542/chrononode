@@ -66,12 +66,19 @@ mod sp1_dormancy_tests {
     fn test_dormancy_input_construction() {
         let blocks = create_test_blocks();
         let input = GuestInput {
+            mode: String::new(),
             chain_id: "bitcoin".to_string(),
             address: "1A1z7agoat".to_string(),
             dormant_since_block: 1,
             current_block: 3,
             threshold_blocks: 1,
             blocks: blocks.clone(),
+            parent_chain_id: String::new(),
+            parent_header_hex: String::new(),
+            parent_target_hex: String::new(),
+            aux_root_hex: String::new(),
+            tree_size: 0,
+            commitment_hex: String::new(),
         };
 
         assert_eq!(input.chain_id, "bitcoin");
@@ -209,12 +216,19 @@ mod sp1_cli_tests {
         std::env::set_var("CHRONONODE_ALLOW_MOCK_SP1", "1");
 
         let input = GuestInput {
+            mode: String::new(),
             chain_id: "bitcoin".to_string(),
             address: "1A1z7agoat".to_string(),
             dormant_since_block: 100,
             current_block: 200,
             threshold_blocks: 50,
             blocks: vec![],
+            parent_chain_id: String::new(),
+            parent_header_hex: String::new(),
+            parent_target_hex: String::new(),
+            aux_root_hex: String::new(),
+            tree_size: 0,
+            commitment_hex: String::new(),
         };
 
         let (proof_hex, public_inputs_hex) = generate_sp1_proof(&[], &input, true).unwrap();

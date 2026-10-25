@@ -408,7 +408,11 @@ mod tests {
         }));
         assert_eq!(
             extra_output_addresses(&tx),
-            vec!["RFirst".to_string(), "RSecond".to_string(), "RSingle".to_string()]
+            vec![
+                "RFirst".to_string(),
+                "RSecond".to_string(),
+                "RSingle".to_string()
+            ]
         );
     }
 

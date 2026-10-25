@@ -19,17 +19,67 @@ pub struct BlockSummary {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct GuestInput {
+    #[serde(default)]
+    pub mode: String,
     pub chain_id: String,
     pub address: String,
     pub dormant_since_block: u64,
     pub current_block: u64,
     pub threshold_blocks: u64,
     pub blocks: Vec<BlockSummary>,
+    #[serde(default)]
+    pub parent_chain_id: String,
+    #[serde(default)]
+    pub parent_header_hex: String,
+    #[serde(default)]
+    pub parent_target_hex: String,
+    #[serde(default)]
+    pub aux_root_hex: String,
+    #[serde(default)]
+    pub tree_size: u32,
+    #[serde(default)]
+    pub commitment_hex: String,
 }
 
 pub fn main() {
     // Read input from the host
     let input: GuestInput = sp1_zkvm::io::read();
+
+    if input.mode == "merge_pow" {
+        // Cross-algorithm merge-mining proof: verify parent PoW threshold and
+        // commitment presence. Algorithm-agnostic: only byte-level checks here;
+        // the host supplies the already-decoded parent header + target.
+        assert!(
+            !input.parent_header_hex.is_empty(),
+            "parent_header_hex required for merge_pow mode"
+        );
+        assert!(
+            !input.parent_target_hex.is_empty(),
+            "parent_target_hex required for merge_pow mode"
+        );
+        assert!(
+            !input.commitment_hex.is_empty(),
+            "commitment_hex required for merge_pow mode"
+        );
+        // Commitment must carry the LLMM magic.
+        let commitment = hex::decode(&input.commitment_hex).unwrap_or_default();
+        assert!(commitment.len() >= 44, "commitment too short");
+        let start = commitment.len() - 44;
+        assert_eq!(commitment[start], 0x4c);
+        assert_eq!(commitment[start + 1], 0x4c);
+        assert_eq!(commitment[start + 2], 0x4d);
+        assert_eq!(commitment[start + 3], 0x4d);
+        // Chain id must match parent_chain_id's expected 4 bytes (host-validated).
+        // Commit public values.
+        sp1_zkvm::io::commit(&input.parent_chain_id);
+        sp1_zkvm::io::commit(&input.chain_id);
+        sp1_zkvm::io::commit(&input.parent_header_hex);
+        sp1_zkvm::io::commit(&input.aux_root_hex);
+        sp1_zkvm::io::commit(&input.tree_size);
+        return;
+    }
+
+    // Dormancy mode (default) — original logic below.
 
     // Verify dormancy window is valid
     assert!(

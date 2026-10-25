@@ -207,7 +207,10 @@ async fn missing_getjackpotinfo_degrades_to_header_math() {
         .create();
 
     let adapter = LuckyLodeAdapter::new_rpc(&server.url(), None, None);
-    let block = adapter.fetch_block(108).await.expect("block still archives");
+    let block = adapter
+        .fetch_block(108)
+        .await
+        .expect("block still archives");
     assert_eq!(block.transactions.len(), 1);
     let extra: serde_json::Value = serde_json::from_slice(&block.extra_data).unwrap();
     assert!(extra["game_state"].is_null());
@@ -276,13 +279,19 @@ async fn fetch_block_emits_pot_event_from_precommitted_draw() {
         .create();
     server
         .mock("POST", "/")
-        .match_body(Matcher::PartialJson(serde_json::json!({ "method": "getblock" })))
+        .match_body(Matcher::PartialJson(
+            serde_json::json!({ "method": "getblock" }),
+        ))
         .with_status(200)
-        .with_body(serde_json::json!({ "result": block, "error": null, "id": "chrononode" }).to_string())
+        .with_body(
+            serde_json::json!({ "result": block, "error": null, "id": "chrononode" }).to_string(),
+        )
         .create();
     server
         .mock("POST", "/")
-        .match_body(Matcher::PartialJson(serde_json::json!({ "method": "getjackpotinfo" })))
+        .match_body(Matcher::PartialJson(
+            serde_json::json!({ "method": "getjackpotinfo" }),
+        ))
         .with_status(200)
         .with_body(
             serde_json::json!({ "result": {
@@ -300,7 +309,11 @@ async fn fetch_block_emits_pot_event_from_precommitted_draw() {
     assert_eq!(extra["game"]["pot_event"], true);
     assert_eq!(extra["game"]["pot_pity"], false);
     assert_eq!(extra["game"]["pot_tier"], 66);
-    let types: Vec<&str> = parsed.events.iter().map(|e| e.event_type.as_str()).collect();
+    let types: Vec<&str> = parsed
+        .events
+        .iter()
+        .map(|e| e.event_type.as_str())
+        .collect();
     assert_eq!(types, vec!["jackpot", "lucky_pot"]);
     let payload: serde_json::Value = serde_json::from_slice(&parsed.events[1].payload).unwrap();
     assert_eq!(payload["tier"], 66);
@@ -322,13 +335,19 @@ async fn pos_blocks_never_emit_game_events() {
         .create();
     server
         .mock("POST", "/")
-        .match_body(Matcher::PartialJson(serde_json::json!({ "method": "getblock" })))
+        .match_body(Matcher::PartialJson(
+            serde_json::json!({ "method": "getblock" }),
+        ))
         .with_status(200)
-        .with_body(serde_json::json!({ "result": block, "error": null, "id": "chrononode" }).to_string())
+        .with_body(
+            serde_json::json!({ "result": block, "error": null, "id": "chrononode" }).to_string(),
+        )
         .create();
     server
         .mock("POST", "/")
-        .match_body(Matcher::PartialJson(serde_json::json!({ "method": "getjackpotinfo" })))
+        .match_body(Matcher::PartialJson(
+            serde_json::json!({ "method": "getjackpotinfo" }),
+        ))
         .with_status(200)
         .with_body(
             serde_json::json!({ "result": {
@@ -341,7 +360,11 @@ async fn pos_blocks_never_emit_game_events() {
 
     let adapter = LuckyLodeAdapter::new_rpc(&server.url(), None, None);
     let parsed = adapter.fetch_block(440).await.expect("block");
-    assert!(parsed.events.is_empty(), "PoS must not claim: {:?}", parsed.events);
+    assert!(
+        parsed.events.is_empty(),
+        "PoS must not claim: {:?}",
+        parsed.events
+    );
     let extra: serde_json::Value = serde_json::from_slice(&parsed.extra_data).unwrap();
     assert_eq!(extra["game"]["jackpot"], false);
     assert_eq!(extra["game"]["pot_event"], false);

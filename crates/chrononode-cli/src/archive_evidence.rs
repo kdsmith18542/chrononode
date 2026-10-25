@@ -58,7 +58,7 @@ impl ArchiveAddressEvidence {
 
     /// Unique tx rows touching any of `keys`, newest first.
     async fn fetch_tx_rows(&self, keys: &[String], limit: u64) -> Result<Vec<serde_json::Value>> {
-let mut by_hash: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        let mut by_hash: BTreeMap<String, serde_json::Value> = BTreeMap::new();
         for key in keys {
             for row in self
                 .index

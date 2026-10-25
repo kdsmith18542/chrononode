@@ -3,8 +3,8 @@ use chrononode_cli::api::http::{build_router, preload_artifact_registry, ApiStat
 use chrononode_cli::archive::pipeline::ArchivePipeline;
 use chrononode_cli::attestation::BaalsSubmitter;
 use chrononode_cli::cli::{
-    AddrEvidenceAction, CheckpointAction, Cli, Commands, ConfigAction, DormancyAction, QueryAction,
-    WatchAction,
+    AddrEvidenceAction, CheckpointAction, Cli, Commands, ConfigAction, DormancyAction, MergeAction,
+    QueryAction, WatchAction,
 };
 use chrononode_cli::index::{configured_index_kind, open_index, IndexKind};
 use chrononode_cli::metrics::ApiMetrics;
@@ -153,6 +153,18 @@ async fn main() -> anyhow::Result<()> {
             } => {
                 cmd_ev_transfer(&chain, &txid, &expected_to, &api_url, api_token.as_deref()).await?
             }
+        },
+        Commands::Merge { action } => match action {
+            MergeAction::Verify {
+                parent_chain,
+                height,
+                child_chain,
+            } => cmd_merge_verify(&parent_chain, height, &child_chain).await?,
+            MergeAction::Links {
+                parent_chain,
+                child_chain,
+                limit,
+            } => cmd_merge_links(parent_chain.as_deref(), child_chain.as_deref(), limit).await?,
         },
     }
 
@@ -753,12 +765,19 @@ async fn cmd_prove_zkvm(
     #[cfg(feature = "zkvm")]
     {
         let input = chrononode_core::zkvm::GuestInput {
+            mode: String::new(),
             chain_id: chain.to_string(),
             address: address.to_string(),
             dormant_since_block,
             current_block,
             threshold_blocks,
             blocks,
+            parent_chain_id: String::new(),
+            parent_header_hex: String::new(),
+            parent_target_hex: String::new(),
+            aux_root_hex: String::new(),
+            tree_size: 0,
+            commitment_hex: String::new(),
         };
 
         let (zk_proof, public_inputs) = if mock {
@@ -1684,6 +1703,134 @@ fn ev_default_api(chain: &str) -> String {
         "dogecoin" | "doge" => "https://api.blockcypher.com/v1/doge/main".to_string(),
         _ => "".to_string(),
     }
+}
+
+async fn cmd_merge_verify(
+    parent_chain: &str,
+    height: u64,
+    child_chain: &str,
+) -> anyhow::Result<()> {
+    let pipeline = build_pipeline(parent_chain, None).await?;
+    let block = pipeline.get_block_by_height(parent_chain, height).await?;
+    let mut commitment: Option<(Vec<u8>, Vec<u8>, u32)> = None;
+    // Try to extract from first tx coinbase.
+    if let Some(tx0) = block.transactions.first() {
+        // coinbase scriptSig is stored in tx extra_data under "vin"
+        if let Ok(extra) = serde_json::from_slice::<serde_json::Value>(&tx0.extra_data) {
+            if let Some(vin) = extra.get("vin").and_then(|v| v.as_array()) {
+                if let Some(cb) = vin
+                    .first()
+                    .and_then(|v| v.get("coinbase"))
+                    .and_then(|v| v.as_str())
+                {
+                    commitment =
+                        chrononode_adapter_bitcoin::BitcoinAdapter::parse_coinbase_commitment(cb);
+                    // Fall back to luckylode parser for non-bitcoin parents.
+                    if commitment.is_none() {
+                        commitment = chrononode_adapter_luckylode::LuckyLodeAdapter::parse_coinbase_commitment(cb);
+                    }
+                }
+            }
+        }
+    }
+    // Also check block extra_data (luckylode stores auxpow_commitment there).
+    if commitment.is_none() {
+        if let Ok(extra) = serde_json::from_slice::<serde_json::Value>(&block.extra_data) {
+            if let Some(c) = extra.get("auxpow_commitment") {
+                let chain_id = c.get("chain_id").and_then(|v| v.as_str()).unwrap_or("");
+                let aux_root = c.get("aux_root").and_then(|v| v.as_str()).unwrap_or("");
+                let tree_size = c.get("tree_size").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let ci = hex::decode(chain_id).unwrap_or_default();
+                let ar = hex::decode(aux_root).unwrap_or_default();
+                if !ci.is_empty() && !ar.is_empty() {
+                    commitment = Some((ci, ar, tree_size));
+                }
+            }
+        }
+    }
+    match commitment {
+        Some((chain_id, aux_root, tree_size)) => {
+            println!("Merge commitment found:");
+            println!("  parent_chain: {}", parent_chain);
+            println!("  height: {}", height);
+            println!("  child_chain: {}", child_chain);
+            println!("  commitment chain_id: {}", hex::encode(&chain_id));
+            println!("  aux_root: {}", hex::encode(&aux_root));
+            println!("  tree_size: {}", tree_size);
+            // Record in index.
+            let index = open_index_for_chain(parent_chain).await?;
+            let _ = index
+                .insert_merge_link(
+                    child_chain,
+                    0,
+                    &block.block_hash_hex(),
+                    parent_chain,
+                    Some(height),
+                    &block.block_hash_hex(),
+                    &hex::encode(&aux_root),
+                    tree_size as u64,
+                    "[]",
+                    "auxpow",
+                    true,
+                    "parsed",
+                )
+                .await;
+            Ok(())
+        }
+        None => {
+            anyhow::bail!(
+                "No AuxPoW commitment found in block {} on {}",
+                height,
+                parent_chain
+            )
+        }
+    }
+}
+
+async fn cmd_merge_links(
+    parent_chain: Option<&str>,
+    child_chain: Option<&str>,
+    limit: u64,
+) -> anyhow::Result<()> {
+    // Use a default data dir index; pick first available chain index file.
+    let idx_path = std::path::PathBuf::from("./index.db");
+    if !idx_path.exists() {
+        println!("No index.db found in current directory.");
+        return Ok(());
+    }
+    let index = chrononode_cli::index::sqlite::SqliteIndex::open(&idx_path).await?;
+    let rows = index.list_merge_links(limit, 0).await?;
+    for r in rows {
+        if let (Some(pc), Some(cc)) = (parent_chain, child_chain) {
+            if r.3 != pc || r.0 != cc {
+                continue;
+            }
+        } else if let Some(pc) = parent_chain {
+            if r.3 != pc {
+                continue;
+            }
+        } else if let Some(cc) = child_chain {
+            if r.0 != cc {
+                continue;
+            }
+        }
+        println!(
+            "child={}@{} parent={}@{:?} status={} parent_on_chain={}",
+            r.0, r.1, r.3, r.4, r.11, r.10
+        );
+    }
+    Ok(())
+}
+
+async fn open_index_for_chain(
+    chain: &str,
+) -> anyhow::Result<chrononode_cli::index::sqlite::SqliteIndex> {
+    let path = chrononode_cli::settings::index_path_for(chain);
+    // Ensure parent dir exists.
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    Ok(chrononode_cli::index::sqlite::SqliteIndex::open(&path).await?)
 }
 
 #[cfg(test)]

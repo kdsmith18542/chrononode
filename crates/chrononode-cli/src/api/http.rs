@@ -1142,12 +1142,19 @@ async fn get_sp1_proof(
     #[cfg(feature = "zkvm")]
     {
         let input = chrononode_core::zkvm::GuestInput {
+            mode: String::new(),
             chain_id: chain_id.clone(),
             address: address.clone(),
             dormant_since_block,
             current_block,
             threshold_blocks,
             blocks,
+            parent_chain_id: String::new(),
+            parent_header_hex: String::new(),
+            parent_target_hex: String::new(),
+            aux_root_hex: String::new(),
+            tree_size: 0,
+            commitment_hex: String::new(),
         };
 
         let mock = query.mock.unwrap_or(pipeline.config.zkvm.use_mock_verifier);

@@ -200,6 +200,12 @@ pub enum Commands {
         #[command(subcommand)]
         action: AddrEvidenceAction,
     },
+
+    /// Merged-mining evidence commands
+    Merge {
+        #[command(subcommand)]
+        action: MergeAction,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -440,5 +446,38 @@ pub enum AddrEvidenceAction {
         /// Optional API token
         #[arg(long)]
         api_token: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MergeAction {
+    /// Verify a parent block's PoW commitment and record a merge link
+    Verify {
+        /// Parent chain identifier (e.g. bitcoin, luckylode)
+        #[arg(long)]
+        parent_chain: String,
+
+        /// Parent block height
+        #[arg(long)]
+        height: u64,
+
+        /// Child chain identifier (e.g. trellis)
+        #[arg(long)]
+        child_chain: String,
+    },
+
+    /// List recorded merge links
+    Links {
+        /// Optional parent chain filter
+        #[arg(long)]
+        parent_chain: Option<String>,
+
+        /// Optional child chain filter
+        #[arg(long)]
+        child_chain: Option<String>,
+
+        /// Max rows to return
+        #[arg(long, default_value_t = 50)]
+        limit: u64,
     },
 }

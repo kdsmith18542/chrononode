@@ -6,12 +6,13 @@ pub mod config;
 pub mod dormancy;
 pub mod error;
 pub mod evidence;
+pub mod merge;
 pub mod policy;
 pub mod proof;
 pub mod signing;
 pub mod zkvm;
 
-pub use block::{ChronoBlock, ChronoEvent, ChronoTx};
+pub use block::{AuxPowInfo, ChronoBlock, ChronoEvent, ChronoTx, MergeProof, MergeStatus};
 pub use chain::{
     AddressActivity, BlockModel, ChainAdapter, ChainEvidenceAdapter, DormancyEvidence,
     DormancyEvidenceRequest, StorageBackend, StorageHealth, StoragePointer, TransferEvidence,
@@ -22,6 +23,7 @@ pub use config::{
 pub use dormancy::{DormancyProof, DormancyStatus};
 pub use error::CoreError;
 pub use evidence::{DefaultChainEvidenceAdapter, TxLookupBackend};
+pub use merge::MergeAdapter;
 pub use proof::MerkleLeaf;
 pub use signing::{verify_signature, OperatorKeypair};
 

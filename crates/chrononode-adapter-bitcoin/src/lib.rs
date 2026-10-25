@@ -172,6 +172,35 @@ impl BitcoinAdapter {
         })
     }
 
+    /// Parse an AuxPoW commitment from a parent (Bitcoin) coinbase scriptSig.
+    /// Trailing 44 bytes: magic(4)=0x4c4c4d4d || chain_id(4) || aux_root(32) || tree_size(4 LE).
+    pub fn parse_coinbase_commitment(coinbase_hex: &str) -> Option<(Vec<u8>, Vec<u8>, u32)> {
+        let bytes = Self::decode_hex_safe(coinbase_hex);
+        if bytes.len() < 44 {
+            return None;
+        }
+        let start = bytes.len() - 44;
+        if bytes[start] != 0x4c
+            || bytes[start + 1] != 0x4c
+            || bytes[start + 2] != 0x4d
+            || bytes[start + 3] != 0x4d
+        {
+            return None;
+        }
+        let chain_id = bytes[start + 4..start + 8].to_vec();
+        let aux_root = bytes[start + 8..start + 40].to_vec();
+        let tree_size = u32::from_le_bytes([
+            bytes[start + 40],
+            bytes[start + 41],
+            bytes[start + 42],
+            bytes[start + 43],
+        ]);
+        if tree_size == 0 || tree_size > 64 {
+            return None;
+        }
+        Some((chain_id, aux_root, tree_size))
+    }
+
     fn decode_hex_safe(hex_str: &str) -> Vec<u8> {
         hex::decode(hex_str.trim_start_matches("0x")).unwrap_or_default()
     }
@@ -232,6 +261,26 @@ impl BitcoinAdapter {
             None => vec![0u8; 32],
         };
 
+        // Merged-mining: extract AuxPoW commitment from coinbase (parent side).
+        let mut extra = serde_json::json!({});
+        if let Some(tx0) = block.tx.first() {
+            if let Some(vin0) = tx0.vin.first() {
+                if let Some(cb) = &vin0.coinbase {
+                    if let Some((chain_id, aux_root, tree_size)) =
+                        Self::parse_coinbase_commitment(cb)
+                    {
+                        extra = serde_json::json!({
+                            "auxpow_commitment": {
+                                "chain_id": hex::encode(&chain_id),
+                                "aux_root": hex::encode(&aux_root),
+                                "tree_size": tree_size,
+                            }
+                        });
+                    }
+                }
+            }
+        }
+
         ChronoBlock {
             schema_version: 1,
             chain_id: self.chain_id.clone(),
@@ -243,7 +292,7 @@ impl BitcoinAdapter {
             hash_algorithm: "sha256d".to_string(),
             transactions,
             events: vec![],
-            extra_data: vec![],
+            extra_data: serde_json::to_vec(&extra).unwrap_or_default(),
         }
     }
 }

@@ -930,12 +930,19 @@ async fn test_api_verify_sp1_proof() {
         let verify_body = serde_json::json!({
             "proof_hex": hex::encode(b"MOCK_SP1_GROTH16_PROOF_BYTES"),
             "public_inputs_hex": hex::encode(serde_json::to_vec(&chrononode_core::zkvm::GuestInput {
+                mode: String::new(),
                 chain_id: "mock".to_string(),
                 address,
                 dormant_since_block: 0,
                 current_block: 4,
                 threshold_blocks: 1,
                 blocks: vec![],
+                parent_chain_id: String::new(),
+                parent_header_hex: String::new(),
+                parent_target_hex: String::new(),
+                aux_root_hex: String::new(),
+                tree_size: 0,
+                commitment_hex: String::new(),
             }).unwrap()),
             "mock": true
         });

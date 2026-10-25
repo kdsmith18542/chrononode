@@ -16,12 +16,27 @@ pub struct BlockSummary {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct GuestInput {
+    #[serde(default)]
+    pub mode: String,
     pub chain_id: String,
     pub address: String,
     pub dormant_since_block: u64,
     pub current_block: u64,
     pub threshold_blocks: u64,
     pub blocks: Vec<BlockSummary>,
+    // Merge-mining (cross-algorithm) fields. Used when mode == "merge_pow".
+    #[serde(default)]
+    pub parent_chain_id: String,
+    #[serde(default)]
+    pub parent_header_hex: String,
+    #[serde(default)]
+    pub parent_target_hex: String,
+    #[serde(default)]
+    pub aux_root_hex: String,
+    #[serde(default)]
+    pub tree_size: u32,
+    #[serde(default)]
+    pub commitment_hex: String,
 }
 
 /// Helper function to convert raw byte representation of sender/recipient addresses to hex or UTF8 string.
