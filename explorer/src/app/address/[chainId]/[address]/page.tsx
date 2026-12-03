@@ -21,18 +21,18 @@ export default function AddressPage() {
         setLoading(true);
         const data = await fetchTxsByAddress(chainId, address);
         setTxs(data);
-        
-        // Generate a deterministic mock balance based on address characters
-        let sum = 0;
-        for (let i = 0; i < address.length; i++) {
-          sum += address.charCodeAt(i);
-        }
+
+        // Net flow derived from the actually-indexed txs — never fabricated.
+        // (Full balance needs a UTXO/account query; this is labeled as net.)
         const isBtc = chainId === 'bitcoin';
-        const baseBal = sum % 10;
-        const decimals = (sum % 100000) / 100000;
-        const fullBal = baseBal + decimals;
-        
-        setBalance(isBtc ? `${fullBal.toFixed(4)} BTC` : `${(fullBal * 5).toFixed(4)} ETH`);
+        let net = 0;
+        for (const tx of data) {
+          if (tx.recipient.toLowerCase() === address.toLowerCase()) net += tx.amount;
+          if (tx.sender.toLowerCase() === address.toLowerCase()) net -= tx.amount;
+        }
+        const divisor = isBtc ? 100000000 : 1000000000000000000;
+        const unit = isBtc ? 'BTC' : 'ETH';
+        setBalance(`${(net / divisor).toFixed(isBtc ? 4 : 6)} ${unit} (net of ${data.length} indexed txs)`);
         setError(null);
       } catch (err: any) {
         setError(err.message || 'Address details not found');
@@ -92,7 +92,7 @@ export default function AddressPage() {
         </div>
         <div style={styles.metaRow}>
           <div style={styles.metaItem}>
-            <span style={styles.label}>Simulated Balance</span>
+            <span style={styles.label}>Indexed Net Flow</span>
             <span style={{ ...styles.value, color: 'var(--accent-green)', fontSize: '20px' }} className="code-font">
               {balance}
             </span>

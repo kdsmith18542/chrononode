@@ -4,16 +4,45 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 
+const API_BASE = process.env.NEXT_PUBLIC_CHRONONODE_API || 'http://localhost:8080';
+
+interface LastSeen {
+  chain_id: string;
+  address: string;
+  last_block_height: number | null;
+  last_tx_hash: string | null;
+}
+
 export default function LastSeenPage() {
   const params = useParams();
-  const chainId = (params?.chainId as string) || 'mock';
+  const chainId = (params?.chainId as string) || '';
   const address = (params?.address as string) || '';
 
+  const [data, setData] = useState<LastSeen | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setLoading(false);
-  }, []);
+    if (!chainId || !address) return;
+    async function load() {
+      try {
+        setLoading(true);
+        setError(null);
+        const res = await fetch(
+          `${API_BASE}/v1/chains/${encodeURIComponent(chainId)}/addresses/${encodeURIComponent(address)}/last-seen`
+        );
+        if (!res.ok) throw new Error(`GET last-seen returned HTTP ${res.status}`);
+        setData(await res.json());
+      } catch (e: any) {
+        // API offline: surface it loudly, never render synthetic data.
+        setError(e?.message ?? 'Failed to load data from the ChronoNode API');
+        setData(null);
+      } finally {
+        setLoading(false);
+      }
+    }
+    load();
+  }, [chainId, address]);
 
   if (loading) {
     return (
@@ -42,21 +71,26 @@ export default function LastSeenPage() {
         <p style={styles.subtitle}>Audit trail of last activity recorded in index archives.</p>
       </div>
 
+      {error && (
+        <div style={styles.errorBanner} role="alert">
+          <strong>ChronoNode API unreachable — showing no data (nothing below is real).</strong>
+          <div style={{ marginTop: '6px', fontSize: '13px' }}>{error}</div>
+        </div>
+      )}
+
       <div style={styles.card} className="glass-panel">
         <h3 style={styles.cardTitle}>Last Active Record Details</h3>
         <div style={styles.infoList}>
           <div style={styles.infoRow}>
             <span>Last Active Block Height</span>
-            <span className="code-font" style={styles.val}>#840,210</span>
-          </div>
-          <div style={styles.infoRow}>
-            <span>Timestamp</span>
-            <span style={styles.val}>{new Date().toLocaleString()} (12 days ago)</span>
+            <span className="code-font" style={styles.val}>
+              {data?.last_block_height != null ? `#${data.last_block_height.toLocaleString()}` : '—'}
+            </span>
           </div>
           <div style={styles.infoRow}>
             <span>Transaction Reference Hash</span>
             <span className="code-font" style={{ ...styles.val, color: 'var(--accent-blue)' }}>
-              0x8bcda95e6ef64151687a447cba366250d3f4b1041bc73a9f06b6d410b981f59e0
+              {data?.last_tx_hash ?? '—'}
             </span>
           </div>
           <div style={styles.infoRow}>
@@ -64,8 +98,10 @@ export default function LastSeenPage() {
             <span style={styles.val}>{chainId === 'bitcoin' ? 'UTXO Ledger Entry' : 'Account State Modification'}</span>
           </div>
           <div style={styles.infoRow}>
-            <span>Dormancy Time Accumulation</span>
-            <span style={{ ...styles.val, color: 'var(--accent-green)' }}>1,036,800 seconds (12.00 days)</span>
+            <span>Index Status</span>
+            <span style={styles.val}>
+              {data?.last_block_height != null ? 'Address observed in archive' : 'No activity recorded for this address'}
+            </span>
           </div>
         </div>
       </div>
@@ -73,7 +109,7 @@ export default function LastSeenPage() {
       <div style={styles.card} className="glass-panel">
         <h3 style={styles.cardTitle}>Verifiable Proof Proof-of-Dormancy</h3>
         <p style={{ color: 'var(--text-secondary)', fontSize: '14px', marginBottom: '16px', lineHeight: '1.5' }}>
-          This address has accumulated enough inactivity time to exceed the threshold specified by the Resurgence reward distribution terms.
+          Dormancy eligibility is derived from live index data — open the dormancy proof to see the current on-chain state.
         </p>
         <Link href={`/proofs/addresses/${chainId}/${address}/dormancy`} className="glow-btn">
           View Dormancy Proof
@@ -126,6 +162,15 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '3px 8px',
     borderRadius: '4px',
     display: 'inline-block',
+  },
+  errorBanner: {
+    backgroundColor: 'rgba(239, 68, 68, 0.08)',
+    border: '1px solid rgba(239, 68, 68, 0.4)',
+    color: '#fca5a5',
+    padding: '16px 20px',
+    borderRadius: '10px',
+    marginBottom: '20px',
+    fontSize: '14px',
   },
   card: {
     padding: '24px',

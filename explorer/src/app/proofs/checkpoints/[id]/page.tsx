@@ -68,8 +68,9 @@ export default function CheckpointPage() {
           <span>/</span>
           <span style={styles.breadCurrent}>Checkpoint {idStr}</span>
         </div>
-        <div className="glass-panel" style={{ padding: '32px' }}>
-          <p style={{ color: 'var(--accent-red)', fontSize: '14px' }}>{error || 'Checkpoint not found'}</p>
+        <div style={styles.errorBanner} role="alert">
+          <strong>ChronoNode API unreachable — showing no data (nothing below is real).</strong>
+          <div style={{ marginTop: '6px', fontSize: '13px' }}>{error || 'Checkpoint not found'}</div>
         </div>
       </div>
     );
@@ -95,7 +96,18 @@ export default function CheckpointPage() {
         <h1 style={styles.title}>
           Checkpoint <span style={{ color: 'var(--accent-cyan)' }}>{checkpoint.id}</span>
         </h1>
-        <span style={styles.statusBadge}>Verified</span>
+        {/* Badge reflects attached evidence only — a ZK proof here is
+            "attached", not independently re-verified; use Verify to check it. */}
+        <span style={{
+          ...styles.statusBadge,
+          ...(checkpoint.zk_proof
+            ? {}
+            : checkpoint.signature
+              ? { backgroundColor: 'rgba(59,130,246,0.12)', borderColor: 'rgba(59,130,246,0.25)', color: 'var(--accent-blue)' }
+              : { backgroundColor: 'rgba(148,163,184,0.12)', borderColor: 'rgba(148,163,184,0.25)', color: 'var(--text-secondary)' }),
+        }}>
+          {checkpoint.zk_proof ? 'ZK Proof Attached' : checkpoint.signature ? 'Signed (ed25519)' : 'Unsigned'}
+        </span>
       </div>
 
       <div style={styles.twoColumnLayout}>
@@ -205,6 +217,7 @@ const styles: Record<string, React.CSSProperties> = {
   centerContainer: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '120px 24px', textAlign: 'center' },
   loader: { width: '40px', height: '40px', border: '3px solid rgba(255,255,255,0.05)', borderTopColor: 'var(--accent-blue)', borderRadius: '50%', animation: 'spin 1s linear infinite' },
   breadcrumb: { display: 'flex', alignItems: 'center', gap: '10px', fontSize: '14px', color: 'var(--text-secondary)' },
+  errorBanner: { backgroundColor: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.4)', color: '#fca5a5', padding: '16px 20px', borderRadius: '10px', marginBottom: '20px', fontSize: '14px' },
   breadLink: { color: 'var(--text-secondary)' },
   breadCurrent: { color: 'var(--text-primary)', fontWeight: 600 },
   header: { display: 'flex', alignItems: 'center', gap: '16px' },

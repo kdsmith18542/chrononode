@@ -39,112 +39,19 @@ export interface ChainInfo {
 
 const API_BASE = process.env.NEXT_PUBLIC_CHRONONODE_API || 'http://localhost:8080';
 
-// Helper to generate a deterministic hex hash based on a string seed
-function makeHash(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    const char = seed.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash |= 0; // Convert to 32bit integer
+/** Thrown when the ChronoNode REST API is unreachable. Callers must surface
+ *  this to the user (error banner) — never substitute synthetic data. */
+export class ApiOfflineError extends Error {
+  constructor(message: string) {
+    super(`ChronoNode API offline: ${message}. Is the node running at ${API_BASE}?`);
+    this.name = 'ApiOfflineError';
   }
-  const hex = Math.abs(hash).toString(16).padStart(8, '0');
-  const fill = '2a8f81041bc73a9f06b6d410b981f59e0b8b5cf63b82f671c56x917088d3';
-  return '0x' + hex + fill.slice(0, 56);
 }
 
-// Generate realistic mock block data
-export function generateMockBlock(chainId: string, height: number): ChronoBlock {
-  const hashSeed = `${chainId}-${height}`;
-  const blockHash = makeHash(hashSeed);
-  const prevHash = height === 0 ? '0x0000000000000000000000000000000000000000000000000000000000000000' : makeHash(`${chainId}-${height - 1}`);
-  const timestamp = 1700000000 + height * 12; // 12 seconds per block
-  
-  const txCount = 3 + (height % 8);
-  const transactions: ChronoTx[] = [];
-  const events: ChronoEvent[] = [];
-
-  const evmSenders = [
-    '0x71C56X917088d3745f3F4F19C8b8F1041BC73a9f',
-    '0x2088d3745f3F4F19C8b8F1041BC73a9f71C56X91',
-    '0x41BC73a9f71C56X912088d3745f3F4F19C8b8F10',
-    '0xf3F4F19C8b8F1041BC73a9f71C56X912088d3745'
-  ];
-
-  const evmRecipients = [
-    '0x99655C3B1b8F1041BC71C56X917088d3745f3F4F',
-    '0x6b7280f59e0b8b5cf63b82f671c56x917088d374',
-    '0x8b5cf63b82f671c56x917088d3745f3F4F19C8b8',
-    '0x06b6d410b981f59e0b8b5cf63b82f671c56x9170'
-  ];
-
-  const btcSenders = [
-    '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa',
-    '12cbQLzq2UgJm9jkyP47eYqyH68X57m59F',
-    '17VZN51DS7jaS7wEPzE65n7948ia84eaXo',
-    '152fSiZrB2R54W6y1T8X78P2c31M8w3C3B'
-  ];
-
-  const btcRecipients = [
-    '3FZbgi29cpjq2GjdwV8eyHuJJnkLtktZc5',
-    '1JwSS13ZgX5527YQTv41VgMK982qXX6yVa',
-    '3EktnHQD7Ri879ycifvwWWZqRst3996S42',
-    '1BTC73a9f71C56X912088d3745f3F4F19C8'
-  ];
-
-  const isBtc = chainId === 'bitcoin';
-  const model = isBtc ? 'UTXOLedger' : 'EventLedger';
-
-  for (let i = 0; i < txCount; i++) {
-    const txSeed = `${hashSeed}-tx-${i}`;
-    const txHash = makeHash(txSeed);
-    const sender = isBtc ? btcSenders[i % 4] : evmSenders[i % 4];
-    const recipient = isBtc ? btcRecipients[(i + 1) % 4] : evmRecipients[(i + 1) % 4];
-    const amount = 1000000 + (height * 50000) + (i * 95000);
-    const nonce = Math.floor(height / 2) + i;
-
-    transactions.push({
-      tx_hash: txHash,
-      sender,
-      recipient,
-      amount,
-      nonce,
-      payload: isBtc ? 'OP_DUP OP_HASH160 ... OP_EQUALVERIFY OP_CHECKSIG' : '0xa9059cbb000000000000000000000000...',
-      gas_limit: 21000,
-      gas_used: 21000,
-      extra_data: isBtc ? JSON.stringify({ vout: i, txid: txHash.slice(2) }) : undefined
-    });
-
-    // Add some contract events for EVM chain models
-    if (!isBtc && i % 2 === 0) {
-      events.push({
-        event_type: i % 4 === 0 ? 'Transfer' : 'Swap',
-        emitter: evmRecipients[i % 4],
-        tx_index: i,
-        event_index: events.length,
-        payload: JSON.stringify({
-          from: sender,
-          to: recipient,
-          value: amount.toString(),
-          tokens_in: (amount / 2000).toString(),
-          tokens_out: (amount / 2005).toString()
-        })
-      });
-    }
-  }
-
-  return {
-    schema_version: 1,
-    chain_id: chainId,
-    height,
-    block_hash: blockHash,
-    prev_hash: prevHash,
-    timestamp,
-    block_model: model,
-    hash_algorithm: 'sha256',
-    transactions,
-    events
-  };
-}
+// Real-data fetch helpers below. When the REST API is offline they throw
+// ApiOfflineError so the UI shows an error banner instead of fake data.
+// (A previous revision shipped a charCodeAt-derived mock block generator here;
+// it was deleted — no UI data path may synthesize blocks, hashes, or balances.)
 
 export async function fetchChains(): Promise<ChainInfo[]> {
   try {
@@ -153,16 +60,11 @@ export async function fetchChains(): Promise<ChainInfo[]> {
       const data = await res.json();
       return data;
     }
+    throw new ApiOfflineError(`GET /v1/chains returned HTTP ${res.status}`);
   } catch (e) {
-    console.warn("REST API offline, falling back to mock chains: ", e);
+    if (e instanceof ApiOfflineError) throw e;
+    throw new ApiOfflineError(`GET /v1/chains failed (${e})`);
   }
-  
-  return [
-    { chain_id: 'mock', display_name: 'Mock Chain (Default)' },
-    { chain_id: 'bitcoin', display_name: 'Bitcoin L1 (UTXO)' },
-    { chain_id: 'ethereum', display_name: 'Ethereum L1 (EVM)' },
-    { chain_id: 'baals', display_name: 'Baals Chain (Optimistic)' }
-  ];
 }
 
 export async function fetchBlock(chainId: string, height: number): Promise<ChronoBlock> {
@@ -176,10 +78,11 @@ export async function fetchBlock(chainId: string, height: number): Promise<Chron
       }
       return data;
     }
+    throw new ApiOfflineError(`GET block ${chainId}@${height} returned HTTP ${res.status}`);
   } catch (e) {
-    console.warn(`REST API offline, generating mock block ${height} for ${chainId}`);
+    if (e instanceof ApiOfflineError) throw e;
+    throw new ApiOfflineError(`GET block ${chainId}@${height} failed (${e})`);
   }
-  return generateMockBlock(chainId, height);
 }
 
 export async function fetchBlockByHash(chainId: string, hash: string): Promise<ChronoBlock> {
@@ -189,14 +92,11 @@ export async function fetchBlockByHash(chainId: string, hash: string): Promise<C
       const data = await res.json();
       return data;
     }
+    throw new ApiOfflineError(`GET block ${chainId}#${hash} returned HTTP ${res.status}`);
   } catch (e) {
-    console.warn(`REST API offline, generating mock block for hash ${hash}`);
+    if (e instanceof ApiOfflineError) throw e;
+    throw new ApiOfflineError(`GET block ${chainId}#${hash} failed (${e})`);
   }
-  // Try to parse height from seed hash or default to 100
-  const height = Math.abs(hash.charCodeAt(4) || 100) % 500;
-  const block = generateMockBlock(chainId, height);
-  block.block_hash = hash;
-  return block;
 }
 
 export async function fetchTxsByAddress(chainId: string, address: string): Promise<ChronoTx[]> {
@@ -212,32 +112,13 @@ export async function fetchTxsByAddress(chainId: string, address: string): Promi
     if (recipientRes.ok) txs = txs.concat(await recipientRes.json());
     
     if (txs.length > 0) return txs;
+    throw new ApiOfflineError(
+      `GET txs for ${address} on ${chainId} returned no results (sender/recipient endpoints HTTP ${senderRes.status}/${recipientRes.status})`
+    );
   } catch (e) {
-    console.warn(`REST API offline, generating mock tx list for address ${address}`);
+    if (e instanceof ApiOfflineError) throw e;
+    throw new ApiOfflineError(`GET txs for ${address} on ${chainId} failed (${e})`);
   }
-
-  // Fallback generation of deterministic transactions for this address
-  const list: ChronoTx[] = [];
-  const isBtc = chainId === 'bitcoin';
-  const otherAddr = isBtc ? '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa' : '0x99655C3B1b8F1041BC71C56X917088d3745f3F4F';
-  
-  for (let i = 0; i < 5; i++) {
-    const txSeed = `${address}-history-${i}`;
-    const txHash = makeHash(txSeed);
-    const incoming = i % 2 === 0;
-    
-    list.push({
-      tx_hash: txHash,
-      sender: incoming ? otherAddr : address,
-      recipient: incoming ? address : otherAddr,
-      amount: 500000 + i * 250000,
-      nonce: i,
-      payload: isBtc ? 'OP_DUP OP_HASH160' : '0x',
-      gas_limit: 21000,
-      gas_used: 21000
-    });
-  }
-  return list;
 }
 
 export async function fetchStats(chainId: string) {
@@ -255,19 +136,11 @@ export async function fetchStats(chainId: string) {
         return JSON.parse(data.data.stats);
       }
     }
+    throw new ApiOfflineError(`stats query for ${chainId} returned HTTP ${res.status}`);
   } catch (e) {
-    // ignore
+    if (e instanceof ApiOfflineError) throw e;
+    throw new ApiOfflineError(`stats query for ${chainId} failed (${e})`);
   }
-
-  // Mock stats
-  return {
-    block_count: 14205,
-    latest_height: 14204,
-    degraded_block_count: 2,
-    tx_count: 98452,
-    event_count: 124801,
-    storage_size_bytes: 48920150
-  };
 }
 
 export interface AttestationEntry {

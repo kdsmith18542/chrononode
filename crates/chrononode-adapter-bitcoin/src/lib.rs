@@ -1,3 +1,12 @@
+//! Legacy Bitcoin adapter (direct full-node JSON-RPC `getblock`).
+//!
+//! Deprecated: prefer `chrononode-adapter-bitcoin-light` (`bitcoin-light`),
+//! which serves the same `bitcoin` chain id over Esplora/Blockstream REST or
+//! JSON-RPC with retries, fallbacks, and address-evidence support. The CLI
+//! routes `bitcoin`/`btc` to `bitcoin-light` by default
+//! (`resolve_adapter_name`). This crate stays for independently-operated
+//! full nodes and for merge-mining coinbase-commitment parsing
+//! ([`BitcoinAdapter::parse_coinbase_commitment`]).
 use async_trait::async_trait;
 use chrononode_adapter_sdk::retry::retry_with_backoff_predicate;
 use chrononode_core::{BlockModel, ChainAdapter, ChronoBlock, ChronoTx, CoreError, Result};
@@ -77,6 +86,13 @@ struct BitcoinScriptPubKeyJson {
     address: Option<String>,
 }
 
+/// Legacy direct-RPC Bitcoin adapter.
+///
+/// Deprecated: use `chrononode-adapter-bitcoin-light::BitcoinLightAdapter`
+/// instead. The CLI resolves `bitcoin`/`btc` to `bitcoin-light` by default;
+/// register `"bitcoin"` only when pinning an independently-operated full
+/// node. Kept for [`Self::parse_coinbase_commitment`], shared by the
+/// merge-mining verify flow.
 pub struct BitcoinAdapter {
     chain_id: String,
     client: reqwest::Client,

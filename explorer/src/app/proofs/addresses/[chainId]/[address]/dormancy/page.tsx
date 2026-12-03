@@ -4,16 +4,49 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 
+const API_BASE = process.env.NEXT_PUBLIC_CHRONONODE_API || 'http://localhost:8080';
+
+interface DormancyStatus {
+  chain_id: string;
+  address: string;
+  status: string;
+  dormant_since_block: number | null;
+  threshold_blocks: number | null;
+  determined_at_block: number | null;
+  last_block_height: number | null;
+  last_tx_hash: string | null;
+}
+
 export default function AddressDormancyProofPage() {
   const params = useParams();
-  const chainId = (params?.chainId as string) || 'mock';
+  const chainId = (params?.chainId as string) || '';
   const address = (params?.address as string) || '';
 
+  const [data, setData] = useState<DormancyStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setLoading(false);
-  }, []);
+    if (!chainId || !address) return;
+    async function load() {
+      try {
+        setLoading(true);
+        setError(null);
+        const res = await fetch(
+          `${API_BASE}/v1/chains/${encodeURIComponent(chainId)}/addresses/${encodeURIComponent(address)}/dormancy`
+        );
+        if (!res.ok) throw new Error(`GET dormancy status returned HTTP ${res.status}`);
+        setData(await res.json());
+      } catch (e: any) {
+        // API offline: surface it loudly, never render synthetic data.
+        setError(e?.message ?? 'Failed to load data from the ChronoNode API');
+        setData(null);
+      } finally {
+        setLoading(false);
+      }
+    }
+    load();
+  }, [chainId, address]);
 
   if (loading) {
     return (
@@ -23,6 +56,8 @@ export default function AddressDormancyProofPage() {
       </div>
     );
   }
+
+  const isDormant = data?.status === 'dormant';
 
   return (
     <div style={styles.container}>
@@ -37,50 +72,73 @@ export default function AddressDormancyProofPage() {
       </div>
 
       <div style={styles.header}>
-        <span style={{ ...styles.badge, backgroundColor: 'rgba(16, 185, 129, 0.08)', borderColor: 'rgba(16, 185, 129, 0.2)', color: 'var(--accent-green)' }}>
-          CRYPTOGRAPHIC PROOF READY
+        <span style={{ ...styles.badge, ...(isDormant ? styles.badgeReady : styles.badgeIdle) }}>
+          {isDormant ? 'DORMANT (INDEX STATE)' : error ? 'UNKNOWN — API OFFLINE' : 'ACTIVE (INDEX STATE)'}
         </span>
         <h1 style={styles.title} className="code-font">{address.slice(0, 16)}...</h1>
         <p style={styles.subtitle}>Verifiable dormancy state attestation for RewardDistributor minting eligibility.</p>
       </div>
 
+      {error && (
+        <div style={styles.errorBanner} role="alert">
+          <strong>ChronoNode API unreachable — showing no data (nothing below is real).</strong>
+          <div style={{ marginTop: '6px', fontSize: '13px' }}>{error}</div>
+        </div>
+      )}
+
       <div style={styles.card} className="glass-panel">
-        <h3 style={styles.cardTitle}>Dormancy Audit Specs</h3>
+        <h3 style={styles.cardTitle}>Dormancy Audit Specs (live index data)</h3>
         <div style={styles.infoList}>
           <div style={styles.infoRow}>
-            <span>Dormancy Threshold Required</span>
-            <span style={styles.val}>864,000 seconds (10 days)</span>
+            <span>Status</span>
+            <span style={styles.val}>{data?.status ?? '—'}</span>
           </div>
           <div style={styles.infoRow}>
-            <span>Inactivity Period Proven</span>
-            <span style={{ ...styles.val, color: 'var(--accent-green)', fontWeight: 700 }}>1,036,800 seconds (12.00 days)</span>
+            <span>Dormant Since Block</span>
+            <span className="code-font" style={styles.val}>
+              {data?.dormant_since_block != null ? `#${data.dormant_since_block.toLocaleString()}` : '—'}
+            </span>
           </div>
           <div style={styles.infoRow}>
-            <span>Merkle Checkpoint Membership</span>
-            <span className="code-font" style={styles.val}>Checkpoint #840,000</span>
+            <span>Threshold Blocks</span>
+            <span style={styles.val}>
+              {data?.threshold_blocks != null ? data.threshold_blocks.toLocaleString() : '—'}
+            </span>
           </div>
           <div style={styles.infoRow}>
-            <span>Dormancy Proof Hash</span>
+            <span>Determined At Block</span>
+            <span className="code-font" style={styles.val}>
+              {data?.determined_at_block != null ? `#${data.determined_at_block.toLocaleString()}` : '—'}
+            </span>
+          </div>
+          <div style={styles.infoRow}>
+            <span>Last Active Block</span>
+            <span className="code-font" style={styles.val}>
+              {data?.last_block_height != null ? `#${data.last_block_height.toLocaleString()}` : '—'}
+            </span>
+          </div>
+          <div style={styles.infoRow}>
+            <span>Last Transaction Hash</span>
             <span className="code-font" style={{ ...styles.val, color: 'var(--accent-blue)' }}>
-              0x8bcda95e6ef64151687a447cba366250d3f4b1041bc73a9f06b6d410b981f59e0
+              {data?.last_tx_hash ?? '—'}
             </span>
           </div>
         </div>
       </div>
 
       <div style={styles.card} className="glass-panel">
-        <h3 style={styles.cardTitle}>Signed Proof Payload</h3>
+        <h3 style={styles.cardTitle}>Raw Index Payload</h3>
         <pre className="code-font" style={styles.console}>
-{`{
-  "proof_type": "DormancyProof",
-  "chain_id": "${chainId}",
-  "target_address": "${address}",
-  "last_seen_height": 840210,
-  "dormant_seconds": 1036800,
-  "merkle_root": "0x9f81041bc73a9f06b6d410b981f59e0b8b5cf63b82f671c56a99655C3B1b8F10",
-  "signature": "0xsignature_ed25519_dormancy_proof_valid_bytes_for_reward_distributor_mint...",
-  "verified_by_chrononode": true
-}`}
+{JSON.stringify(
+  {
+    proof_type: 'DormancyStatus',
+    chain_id: chainId,
+    target_address: address,
+    ...(data ?? {}),
+  },
+  null,
+  2
+)}
         </pre>
       </div>
 
@@ -88,12 +146,20 @@ export default function AddressDormancyProofPage() {
         <h3 style={styles.cardTitle}>Cross-Chain Attestation Pipeline</h3>
         <div style={styles.infoList}>
           <div style={styles.infoRow}>
-            <span>BaaLS Oracle Attestation Status</span>
-            <span style={{ ...styles.val, color: 'var(--accent-green)' }}>Confirmed (Block #4,209)</span>
+            <span>Attestation Records</span>
+            <span style={styles.val}>
+              <Link href={`/proofs/attestations?chain=${encodeURIComponent(chainId)}`} style={{ color: 'var(--accent-blue)' }}>
+                View attestations for {chainId || 'this chain'}
+              </Link>
+            </span>
           </div>
           <div style={styles.infoRow}>
-            <span>Resurgence EVM Mint Status</span>
-            <span style={{ ...styles.val, color: 'var(--accent-green)' }}>Processed (Tx 0x12b909...)</span>
+            <span>Last-Seen Trail</span>
+            <span style={styles.val}>
+              <Link href={`/proofs/addresses/${chainId}/${address}/last-seen`} style={{ color: 'var(--accent-blue)' }}>
+                View last-seen audit trail
+              </Link>
+            </span>
           </div>
         </div>
       </div>
@@ -142,6 +208,25 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '3px 8px',
     borderRadius: '4px',
     display: 'inline-block',
+  },
+  badgeReady: {
+    backgroundColor: 'rgba(16, 185, 129, 0.08)',
+    borderColor: 'rgba(16, 185, 129, 0.2)',
+    color: 'var(--accent-green)',
+  },
+  badgeIdle: {
+    backgroundColor: 'rgba(148, 163, 184, 0.08)',
+    borderColor: 'rgba(148, 163, 184, 0.25)',
+    color: 'var(--text-secondary)',
+  },
+  errorBanner: {
+    backgroundColor: 'rgba(239, 68, 68, 0.08)',
+    border: '1px solid rgba(239, 68, 68, 0.4)',
+    color: '#fca5a5',
+    padding: '16px 20px',
+    borderRadius: '10px',
+    marginBottom: '20px',
+    fontSize: '14px',
   },
   card: {
     padding: '24px',

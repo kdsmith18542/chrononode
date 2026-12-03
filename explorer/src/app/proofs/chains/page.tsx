@@ -8,11 +8,13 @@ export default function ChainsPage() {
   const [chains, setChains] = useState<ChainInfo[]>([]);
   const [stats, setStats] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     async function loadData() {
       try {
         setLoading(true);
+        setError(null);
         const chainList = await fetchChains();
         setChains(chainList);
         
@@ -22,8 +24,11 @@ export default function ChainsPage() {
           statsMap[chain.chain_id] = s;
         }
         setStats(statsMap);
-      } catch (e) {
-        console.error(e);
+      } catch (e: any) {
+        // API offline: surface it loudly, never render synthetic data.
+        setError(e?.message ?? 'Failed to load chains from the ChronoNode API');
+        setChains([]);
+        setStats({});
       } finally {
         setLoading(false);
       }
@@ -51,6 +56,13 @@ export default function ChainsPage() {
       <div style={styles.header}>
         <h1 style={styles.title}>Chains Archive Registry</h1>
       </div>
+
+      {error && (
+        <div role="alert" style={styles.errorBanner}>
+          <strong>ChronoNode API unreachable — showing no data (nothing below is real).</strong>
+          <div style={{ marginTop: '6px', fontSize: '13px' }}>{error}</div>
+        </div>
+      )}
 
       <div style={styles.grid}>
         {chains.map((chain) => {
@@ -89,7 +101,7 @@ export default function ChainsPage() {
                   <span style={styles.val}>
                     {s?.storage_size_bytes 
                       ? `${(s.storage_size_bytes / 1024 / 1024).toFixed(2)} MB`
-                      : '48.92 MB'}
+                      : '—'}
                   </span>
                 </div>
                 <div style={styles.infoRow}>
@@ -220,5 +232,14 @@ const styles: Record<string, React.CSSProperties> = {
     borderTopColor: 'var(--accent-blue)',
     borderRadius: '50%',
     animation: 'spin 1s linear infinite',
+  },
+  errorBanner: {
+    backgroundColor: 'rgba(239, 68, 68, 0.08)',
+    border: '1px solid rgba(239, 68, 68, 0.4)',
+    color: '#fca5a5',
+    padding: '16px 20px',
+    borderRadius: '10px',
+    marginBottom: '20px',
+    fontSize: '14px',
   }
 };

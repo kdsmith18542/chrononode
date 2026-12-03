@@ -16,7 +16,8 @@ use chrononode_cli::storage::{create_backend, BackendConfig, BackendKind};
 use chrononode_cli::verification::checkpoint::CheckpointBuilder;
 use chrononode_cli::verification::merkle::verify_proof_json;
 use chrononode_core::address_evidence::AddressEvidenceAdapter;
-use chrononode_core::{CoreConfig, DormancyProof};
+use chrononode_core::merge::{MergeAdapter, TrellisMergeAdapter, TRELLIS_CHILD_CHAIN};
+use chrononode_core::{AuxPowInfo, CoreConfig, DormancyProof, MergeStatus};
 use clap::Parser;
 use std::path::Path;
 use std::sync::Arc;
@@ -454,6 +455,14 @@ fn start_config_watcher(chain: &str, pipeline: Arc<ArchivePipeline>) {
     }
 }
 
+/// Map user-facing chain ids to registered adapter names.
+/// `bitcoin` defaults to the maintained `bitcoin-light` (Esplora REST /
+/// JSON-RPC) path; the legacy direct-RPC `bitcoin` adapter stays registered
+/// for pinned full nodes and merge-mining parsing. `ethereum` is the
+/// canonical EVM path (no `-light` variant exists). (`btc` is
+/// intentionally NOT aliased here: the pipeline keys storage and index rows
+/// by chain id, so an alias would mix `btc` rows with the adapter's native
+/// `bitcoin` chain id. Use `--chain bitcoin`.)
 fn resolve_adapter_name(chain: &str) -> String {
     if chain == "bitcoin" {
         let config = load_adapter_config(chain);
@@ -1757,13 +1766,107 @@ async fn cmd_merge_verify(
             println!("  commitment chain_id: {}", hex::encode(&chain_id));
             println!("  aux_root: {}", hex::encode(&aux_root));
             println!("  tree_size: {}", tree_size);
-            // Record in index.
+            // Record in index, then verify linkage with the real adapter
+            // instead of leaving the row at `parsed` forever.
             let index = open_index_for_chain(parent_chain).await?;
+            // Reuse a previously recorded child height/hash for this parent
+            // block when present (upsert key is child+height+parent).
+            let mut child_height: u64 = 0;
+            let mut child_hash_hex = block.block_hash_hex();
+            if let Ok(rows) = index.get_merge_links_by_parent(parent_chain, height).await {
+                if let Some(row) = rows.iter().find(|r| r.0 == child_chain) {
+                    child_height = row.1.max(0) as u64;
+                    child_hash_hex = row.2.clone();
+                }
+            }
+            let child_hash = hex::decode(child_hash_hex.trim_start_matches("0x"))
+                .unwrap_or_else(|_| block.block_hash.clone());
+            let mut info = AuxPowInfo {
+                child_chain_id: child_chain.to_string(),
+                child_height,
+                child_block_hash: child_hash,
+                parent_chain_id: parent_chain.to_string(),
+                parent_block_hash: block.block_hash.clone(),
+                parent_height: Some(height),
+                commitment_root: aux_root.clone(),
+                tree_size: tree_size as u64,
+                branch: Vec::new(),
+                proof_type: "auxpow".to_string(),
+                // The parent block was just fetched from the chain by height,
+                // so it is present on-chain — real evidence, not assumed.
+                parent_on_chain: true,
+                status: MergeStatus::Parsed,
+                zk_proof: None,
+                public_inputs: None,
+            };
+            // verify_linkage: well-formedness of the parsed evidence.
+            // verify_against_block: commitment equality + parent-hash match
+            // against the real child block when it is archived locally.
+            let mut verified = false;
+            if child_chain == TRELLIS_CHILD_CHAIN {
+                let adapter = TrellisMergeAdapter::new(parent_chain);
+                let linkage_ok = adapter.verify_linkage(&info).await.unwrap_or(false);
+                let mut against_ok = false;
+                let against_detail: String;
+                if child_height > 0 {
+                    match pipeline.get_block_by_height(child_chain, child_height).await {
+                        Ok(child_block) => {
+                            against_ok = adapter
+                                .verify_against_block(&child_block, &info)
+                                .unwrap_or(false);
+                            against_detail = format!(
+                                "child {}@{} {}",
+                                child_chain,
+                                child_height,
+                                if against_ok { "matches" } else { "MISMATCH" }
+                            );
+                        }
+                        Err(e) => {
+                            against_detail = format!(
+                                "child {}@{} not archived ({})",
+                                child_chain, child_height, e
+                            );
+                        }
+                    }
+                } else if let Ok(Some((_, embedded_root, _))) =
+                    TrellisMergeAdapter::parse_commitment_extra_data(&block)
+                {
+                    // No child height recorded yet: at least require the
+                    // parent block's embedded auxpow_commitment to agree with
+                    // the coinbase-parsed root (commitment-equality half).
+                    against_ok = embedded_root == aux_root;
+                    against_detail = format!(
+                        "parent-embedded commitment {}",
+                        if against_ok { "matches" } else { "MISMATCH" }
+                    );
+                } else {
+                    against_detail = "child block unavailable".to_string();
+                }
+                verified = linkage_ok && against_ok;
+                println!(
+                    "  linkage: {} ({})",
+                    if linkage_ok { "ok" } else { "FAILED" },
+                    against_detail
+                );
+            } else {
+                println!(
+                    "  linkage: skipped (no MergeAdapter for child chain '{}')",
+                    child_chain
+                );
+            }
+            let status = if verified {
+                MergeStatus::Linked
+            } else if child_chain == TRELLIS_CHILD_CHAIN {
+                MergeStatus::Anomaly
+            } else {
+                MergeStatus::Parsed
+            };
+            info.status = status;
             let _ = index
                 .insert_merge_link(
                     child_chain,
-                    0,
-                    &block.block_hash_hex(),
+                    child_height,
+                    &hex::encode(&info.child_block_hash),
                     parent_chain,
                     Some(height),
                     &block.block_hash_hex(),
@@ -1772,9 +1875,10 @@ async fn cmd_merge_verify(
                     "[]",
                     "auxpow",
                     true,
-                    "parsed",
+                    status.as_str(),
                 )
                 .await;
+            println!("  status: {}", status.as_str());
             Ok(())
         }
         None => {

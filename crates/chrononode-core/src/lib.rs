@@ -23,7 +23,7 @@ pub use config::{
 pub use dormancy::{DormancyProof, DormancyStatus};
 pub use error::CoreError;
 pub use evidence::{DefaultChainEvidenceAdapter, TxLookupBackend};
-pub use merge::MergeAdapter;
+pub use merge::{MergeAdapter, TrellisMergeAdapter};
 pub use proof::MerkleLeaf;
 pub use signing::{verify_signature, OperatorKeypair};
 

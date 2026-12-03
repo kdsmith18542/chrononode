@@ -15,18 +15,10 @@ export default function AddressPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Deterministic dormancy calculations
-  let addressSum = 0;
-  for (let i = 0; i < address.length; i++) {
-    addressSum += address.charCodeAt(i);
-  }
-  const isDormant = addressSum % 2 !== 0;
-  const lastActiveBlock = 10000 + (addressSum % 4000);
+  // Dormancy / proof status is NOT derivable from the tx index alone — the
+  // dedicated proof pages below query the node's dormancy endpoints.
   const isBtc = chainId === 'bitcoin';
   const isEth = chainId === 'ethereum';
-
-  // Construct deterministic proof hash
-  const proofHash = `0x9f81041bc73a9f${addressSum.toString(16)}b6d410b981f59e0b8b5cf63b82f671c56a`;
 
   useEffect(() => {
     async function loadAddressData() {
@@ -34,12 +26,16 @@ export default function AddressPage() {
         setLoading(true);
         const data = await fetchTxsByAddress(chainId, address);
         setTxs(data);
-        
-        const baseBal = addressSum % 10;
-        const decimals = (addressSum % 100000) / 100000;
-        const fullBal = baseBal + decimals;
-        
-        setBalance(isBtc ? `${fullBal.toFixed(4)} BTC` : `${(fullBal * 5).toFixed(4)} ETH`);
+
+        // Net flow derived from the actually-indexed txs — never fabricated.
+        let net = 0;
+        for (const tx of data) {
+          if (tx.recipient.toLowerCase() === address.toLowerCase()) net += tx.amount;
+          if (tx.sender.toLowerCase() === address.toLowerCase()) net -= tx.amount;
+        }
+        const divisor = isBtc ? 100000000 : 1000000000000000000;
+        const unit = isBtc ? 'BTC' : 'ETH';
+        setBalance(`${(net / divisor).toFixed(isBtc ? 4 : 6)} ${unit} (net of ${data.length} indexed txs)`);
         setError(null);
       } catch (err: any) {
         setError(err.message || 'Address details not found');
@@ -48,7 +44,7 @@ export default function AddressPage() {
       }
     }
     loadAddressData();
-  }, [chainId, address, addressSum]);
+  }, [chainId, address]);
 
   if (loading) {
     return (
@@ -100,7 +96,7 @@ export default function AddressPage() {
             
             <div style={styles.metaRow}>
               <div style={styles.metaItem}>
-                <span style={styles.label}>Simulated Balance</span>
+                <span style={styles.label}>Indexed Net Flow</span>
                 <span style={{ ...styles.value, color: 'var(--accent-green)', fontSize: '20px' }} className="code-font">
                   {balance}
                 </span>
@@ -182,22 +178,16 @@ export default function AddressPage() {
 
             <div style={styles.dormancyStateRow}>
               <span style={styles.label}>Inactivity Status</span>
-              {isDormant ? (
-                <span style={{ ...styles.statusBadge, backgroundColor: 'rgba(239, 68, 68, 0.12)', borderColor: 'rgba(239, 68, 68, 0.25)', color: 'var(--accent-red)' }}>
-                  Dormant (Proof Generated)
-                </span>
-              ) : (
-                <span style={{ ...styles.statusBadge, backgroundColor: 'rgba(16, 185, 129, 0.12)', borderColor: 'rgba(16, 185, 129, 0.25)', color: 'var(--accent-green)' }}>
-                  Active (Healthy)
-                </span>
-              )}
+              <span style={{ ...styles.statusBadge, backgroundColor: 'rgba(107, 114, 128, 0.12)', borderColor: 'rgba(107, 114, 128, 0.25)', color: 'var(--text-secondary)' }}>
+                Unknown — see proof pages
+              </span>
             </div>
 
             <div style={styles.divider}></div>
 
             <div style={styles.specRow}>
               <span style={styles.specLabel}>Last Active Block</span>
-              <span style={styles.specValue} className="code-font">#{lastActiveBlock}</span>
+              <span style={styles.specValue} className="code-font">— (see Last Seen)</span>
             </div>
             
             <div style={styles.specRow}>
@@ -205,24 +195,20 @@ export default function AddressPage() {
               <span style={styles.specValue}>{isBtc ? '3 leaves' : 'Account Balance State'}</span>
             </div>
 
-            {isDormant && (
-              <>
-                <div style={styles.divider}></div>
-                <div style={styles.proofSection}>
-                  <span style={styles.label}>Cryptographic Proof Hash</span>
-                  <div style={styles.hashBox} className="code-font">{proofHash}</div>
-                  
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '16px' }}>
-                    <Link href={`/proofs/checkpoints/${lastActiveBlock}`} className="glow-btn-secondary" style={{ textAlign: 'center' }}>
-                      Inspect Parent Checkpoint
-                    </Link>
-                    <a href="http://127.0.0.1:4173#explorer" target="_blank" rel="noopener noreferrer" className="glow-btn" style={{ textAlign: 'center' }}>
-                      View Attestation on BaaLS Explorer ↗
-                    </a>
-                  </div>
+            <>
+              <div style={styles.divider}></div>
+              <div style={styles.proofSection}>
+                <span style={styles.label}>Dormancy Proofs</span>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '16px' }}>
+                  <Link href={`/proofs/addresses/${chainId}/${address}/dormancy`} className="glow-btn-secondary" style={{ textAlign: 'center' }}>
+                    Check Dormancy Proof
+                  </Link>
+                  <Link href={`/proofs/addresses/${chainId}/${address}/last-seen`} className="glow-btn" style={{ textAlign: 'center' }}>
+                    View Last Seen
+                  </Link>
                 </div>
-              </>
-            )}
+              </div>
+            </>
           </div>
         </div>
       </div>

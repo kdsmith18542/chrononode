@@ -32,6 +32,16 @@ pub struct ApiState {
 
 const MAX_CHECKPOINT_RANGE: u64 = 1000;
 
+/// Whether this server may serve mock SP1 proofs. Requires BOTH explicit
+/// server-side opt-ins: `[zkvm] use_mock_verifier = true` in config AND the
+/// `CHRONONODE_ALLOW_MOCK_SP1=1` environment variable. A bare `?mock=true`
+/// query parameter is never enough on its own, and requests without an
+/// explicit `mock` parameter never default to mock — so production builds
+/// (which lack both flags) always run the real prover/verifier.
+fn mock_sp1_allowed(config: &chrononode_core::CoreConfig) -> bool {
+    config.zkvm.use_mock_verifier && std::env::var("CHRONONODE_ALLOW_MOCK_SP1").is_ok()
+}
+
 #[derive(Clone)]
 pub struct RateLimiter {
     pub max_per_second: u64,
@@ -401,7 +411,10 @@ async fn verify_sp1_proof_endpoint(
     })?;
 
     let mock_requested = req.mock.unwrap_or(false);
-    let mock = mock_requested && pipeline.config.zkvm.use_mock_verifier;
+    let mock = mock_requested && mock_sp1_allowed(&pipeline.config);
+    if mock {
+        tracing::warn!("serving MOCK SP1 verification (explicit server opt-in; not a real proof)");
+    }
     if mock && state.api_key.is_none() {
         return Err((
             StatusCode::FORBIDDEN,
@@ -414,7 +427,7 @@ async fn verify_sp1_proof_endpoint(
     } else if mock_requested {
         return Err((
             StatusCode::BAD_REQUEST,
-            "mock SP1 verification is disabled in server config".to_string(),
+            "mock SP1 verification is disabled on this server (requires [zkvm] use_mock_verifier=true and CHRONONODE_ALLOW_MOCK_SP1=1)".to_string(),
         ));
     } else {
         let elf =
@@ -1157,7 +1170,20 @@ async fn get_sp1_proof(
             commitment_hex: String::new(),
         };
 
-        let mock = query.mock.unwrap_or(pipeline.config.zkvm.use_mock_verifier);
+        // Never default to mock: an absent `?mock=` param means real proving.
+        // Mock additionally requires explicit server opt-in (config flag +
+        // CHRONONODE_ALLOW_MOCK_SP1=1); otherwise the request is rejected.
+        let mock_requested = query.mock.unwrap_or(false);
+        let mock = mock_requested && mock_sp1_allowed(&pipeline.config);
+        if mock_requested && !mock {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "mock SP1 proving is disabled on this server (requires [zkvm] use_mock_verifier=true and CHRONONODE_ALLOW_MOCK_SP1=1)".to_string(),
+            ));
+        }
+        if mock {
+            tracing::warn!("serving MOCK SP1 dormancy proof (explicit server opt-in; not a real proof)");
+        }
 
         let (zk_proof, public_inputs) = if mock {
             chrononode_core::zkvm::generate_sp1_proof(&[], &input, true)

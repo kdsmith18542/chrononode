@@ -85,6 +85,12 @@ pub fn generate_sp1_proof(
     {
         use sp1_sdk::{ProverClient, SP1Stdin};
 
+        if elf.is_empty() {
+            return Err(crate::CoreError::Adapter(
+                "empty SP1 ELF: build the guest program offline with `cargo prove build` in crates/chrononode-zkvm-program, then set CHRONONODE_SP1_ELF (or [zkvm] sp1_elf_path) to target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program. Refusing to emit a silent mock proof.".into(),
+            ));
+        }
+
         let mut stdin = SP1Stdin::new();
         stdin.write(input);
 
@@ -104,7 +110,7 @@ pub fn generate_sp1_proof(
 
     #[cfg(not(feature = "zkvm"))]
     Err(crate::CoreError::Adapter(
-        "zkVM feature is not enabled. Build with --features zkvm to enable SP1 proving.".into(),
+        "zkVM feature is not enabled. Rebuild with `--features zkvm` AND provide the SP1 guest ELF built offline via `cargo prove build` in crates/chrononode-zkvm-program (set CHRONONODE_SP1_ELF to target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program). Refusing to emit a silent mock proof.".into(),
     ))
 }
 
@@ -144,6 +150,12 @@ pub fn verify_sp1_proof(
     {
         use sp1_sdk::{ProverClient, SP1ProofWithPublicValues};
 
+        if elf.is_empty() {
+            return Err(crate::CoreError::Adapter(
+                "empty SP1 ELF: cannot verify without the guest program; build it offline with `cargo prove build` in crates/chrononode-zkvm-program and set CHRONONODE_SP1_ELF.".into(),
+            ));
+        }
+
         let client = ProverClient::new();
         let (_, vk) = client.setup(elf);
 
@@ -164,7 +176,7 @@ pub fn verify_sp1_proof(
 
     #[cfg(not(feature = "zkvm"))]
     Err(crate::CoreError::Adapter(
-        "zkVM feature is not enabled. Build with --features zkvm to enable SP1 verification."
+        "zkVM feature is not enabled. Rebuild with `--features zkvm` AND provide the SP1 guest ELF built offline via `cargo prove build` in crates/chrononode-zkvm-program (set CHRONONODE_SP1_ELF to target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program). Refusing to verify as if it were a mock proof."
             .into(),
     ))
 }

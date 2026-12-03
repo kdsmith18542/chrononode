@@ -810,6 +810,9 @@ async fn test_api_list_chains_pagination() {
 
 #[tokio::test]
 async fn test_api_get_sp1_proof() {
+    // Mock SP1 proving requires explicit server opt-in (config flag in
+    // setup_test_state plus this env var); see mock_sp1_allowed.
+    std::env::set_var("CHRONONODE_ALLOW_MOCK_SP1", "1");
     let (pipeline, _dir) = setup_test_state().await;
 
     let address = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".to_string();

@@ -168,5 +168,9 @@ auto_submit = true
 # sp1_elf_path = "/etc/chrononode/chrononode-zkvm-program"
 
 # Route proof generation/verification through mock mode without the
-# prover (local testing only — never set in production)
+# prover. LOCAL TESTING ONLY — never set in production:
+# requires BOTH this flag AND the CHRONONODE_ALLOW_MOCK_SP1=1 environment
+# variable, requests must still pass explicit `?mock=true` (an absent param
+# never defaults to mock), and the server logs a warning whenever a mock
+# proof is served.
 # use_mock_verifier = false

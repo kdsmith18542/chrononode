@@ -12,11 +12,13 @@ export default function ChainDetailsPage() {
   const [stats, setStats] = useState<any>(null);
   const [recentBlocks, setRecentBlocks] = useState<ChronoBlock[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     async function loadData() {
       try {
         setLoading(true);
+        setError(null);
         const s = await fetchStats(chainId);
         setStats(s);
 
@@ -29,8 +31,11 @@ export default function ChainDetailsPage() {
           }
         }
         setRecentBlocks(blocks);
-      } catch (e) {
-        console.error(e);
+      } catch (e: any) {
+        // API offline: surface it loudly, never render synthetic data.
+        setError(e?.message ?? 'Failed to load chain data from the ChronoNode API');
+        setStats(null);
+        setRecentBlocks([]);
       } finally {
         setLoading(false);
       }
@@ -62,11 +67,18 @@ export default function ChainDetailsPage() {
         <p style={styles.subtitle}>Verifiable Content-Addressable ingestion metrics for this ledger.</p>
       </div>
 
+      {error && (
+        <div role="alert" style={styles.errorBanner}>
+          <strong>ChronoNode API unreachable — showing no data (nothing below is real).</strong>
+          <div style={{ marginTop: '6px', fontSize: '13px' }}>{error}</div>
+        </div>
+      )}
+
       <div style={styles.grid}>
         <div style={styles.statCard} className="glass-panel">
           <span style={styles.statLabel}>Latest Block Index</span>
-          <span style={styles.statValue}>{stats?.latest_height?.toLocaleString() ?? 0}</span>
-          <span style={styles.statSublabel}>Syncing status: HEALTHY</span>
+          <span style={styles.statValue}>{stats?.latest_height?.toLocaleString() ?? '—'}</span>
+          <span style={styles.statSublabel}>{error ? 'Syncing status: OFFLINE' : 'Syncing status: HEALTHY'}</span>
         </div>
 
         <div style={styles.statCard} className="glass-panel">
@@ -74,7 +86,7 @@ export default function ChainDetailsPage() {
           <span style={styles.statValue}>
             {stats?.storage_size_bytes 
               ? `${(stats.storage_size_bytes / 1024 / 1024).toFixed(2)} MB`
-              : '48.92 MB'}
+              : '—'}
           </span>
           <span style={styles.statSublabel}>SQLite3 content index</span>
         </div>
@@ -255,5 +267,14 @@ const styles: Record<string, React.CSSProperties> = {
     borderTopColor: 'var(--accent-blue)',
     borderRadius: '50%',
     animation: 'spin 1s linear infinite',
+  },
+  errorBanner: {
+    backgroundColor: 'rgba(239, 68, 68, 0.08)',
+    border: '1px solid rgba(239, 68, 68, 0.4)',
+    color: '#fca5a5',
+    padding: '16px 20px',
+    borderRadius: '10px',
+    marginBottom: '20px',
+    fontSize: '14px',
   }
 };

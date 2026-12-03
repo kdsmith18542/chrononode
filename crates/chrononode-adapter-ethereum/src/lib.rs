@@ -1,3 +1,10 @@
+//! Ethereum adapter: the canonical EVM path (full execution-client JSON-RPC).
+//!
+//! Unlike Bitcoin there is no `-light` variant yet — the CLI routes
+//! `ethereum` here directly. Requires an `eth_getBlockByNumber`/`eth_getLogs`
+//! capable endpoint (receipts are fanned out per transaction); for
+//! historical-address evidence without a node, prefer the archive-backed
+//! evidence adapter served from the local index.
 use async_trait::async_trait;
 use chrononode_adapter_sdk::retry::retry_with_backoff_predicate;
 use chrononode_core::{

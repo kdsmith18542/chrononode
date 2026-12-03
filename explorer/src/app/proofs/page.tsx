@@ -14,6 +14,7 @@ function DashboardInner() {
   const [stats, setStats] = useState<any>(null);
   const [recentBlocks, setRecentBlocks] = useState<ChronoBlock[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const chainFromUrl = searchParams.get('chain');
@@ -24,25 +25,35 @@ function DashboardInner() {
 
   useEffect(() => {
     async function loadData() {
-      setLoading(true);
-      const chainList = await fetchChains();
-      setChains(chainList);
-      
-      // Load stats for current selected chain
-      const currentStats = await fetchStats(selectedChain);
-      setStats(currentStats);
+      try {
+        setLoading(true);
+        setError(null);
+        const chainList = await fetchChains();
+        setChains(chainList);
+        
+        // Load stats for current selected chain
+        const currentStats = await fetchStats(selectedChain);
+        setStats(currentStats);
 
-      // Load latest 8 blocks
-      const latestHeight = currentStats.latest_height || 1000;
-      const blocks: ChronoBlock[] = [];
-      for (let i = 0; i < 8; i++) {
-        const h = latestHeight - i;
-        if (h >= 0) {
-          blocks.push(await fetchBlock(selectedChain, h));
+        // Load latest 8 blocks
+        const latestHeight = currentStats.latest_height || 1000;
+        const blocks: ChronoBlock[] = [];
+        for (let i = 0; i < 8; i++) {
+          const h = latestHeight - i;
+          if (h >= 0) {
+            blocks.push(await fetchBlock(selectedChain, h));
+          }
         }
+        setRecentBlocks(blocks);
+      } catch (e: any) {
+        // API offline: surface it loudly, never render synthetic data.
+        setError(e?.message ?? 'Failed to load data from the ChronoNode API');
+        setChains([]);
+        setStats(null);
+        setRecentBlocks([]);
+      } finally {
+        setLoading(false);
       }
-      setRecentBlocks(blocks);
-      setLoading(false);
     }
     loadData();
   }, [selectedChain]);
@@ -88,13 +99,19 @@ function DashboardInner() {
         </div>
       ) : (
         <>
+          {error && (
+            <div style={styles.errorBanner} role="alert">
+              <strong>ChronoNode API unreachable — showing no data (nothing below is real).</strong>
+              <div style={{ marginTop: '6px', fontSize: '13px' }}>{error}</div>
+            </div>
+          )}
           {/* Stats Grid */}
           <section style={styles.statsGrid}>
             <div style={styles.statCard} className="glass-panel">
               <span style={styles.statLabel}>Latest Block Height</span>
               <span style={styles.statValue}>{stats?.latest_height?.toLocaleString() ?? 0}</span>
               <span style={styles.statSublabel} className="animate-pulse-slow">
-                🟢 Node Syncing Healthy
+                {error ? '🔴 Node API Offline' : '🟢 Node Syncing Healthy'}
               </span>
             </div>
 
@@ -115,7 +132,7 @@ function DashboardInner() {
               <span style={styles.statValue}>
                 {stats?.storage_size_bytes 
                   ? `${(stats.storage_size_bytes / 1024 / 1024).toFixed(2)} MB`
-                  : '48.92 MB'}
+                  : '—'}
               </span>
               <span style={styles.statSublabel}>Zstd compressed CAS storage</span>
             </div>
@@ -286,6 +303,15 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: '50%',
     margin: '0 auto',
     animation: 'spin 1s linear infinite',
+  },
+  errorBanner: {
+    backgroundColor: 'rgba(239, 68, 68, 0.08)',
+    border: '1px solid rgba(239, 68, 68, 0.4)',
+    color: '#fca5a5',
+    padding: '16px 20px',
+    borderRadius: '10px',
+    marginBottom: '20px',
+    fontSize: '14px',
   },
   statsGrid: {
     display: 'grid',
