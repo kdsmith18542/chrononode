@@ -29,6 +29,9 @@ export interface ChronoBlock {
   hash_algorithm: string;
   transactions: ChronoTx[];
   events: ChronoEvent[];
+  /** API list/summary responses may only carry counts instead of full arrays. */
+  tx_count?: number;
+  event_count?: number;
   extra_data?: string;
 }
 
@@ -76,7 +79,7 @@ export async function fetchBlock(chainId: string, height: number): Promise<Chron
       if (Array.isArray(data.block_hash)) {
         data.block_hash = '0x' + Buffer.from(data.block_hash).toString('hex');
       }
-      return data;
+      return normalizeBlock(data);
     }
     throw new ApiOfflineError(`GET block ${chainId}@${height} returned HTTP ${res.status}`);
   } catch (e) {
@@ -85,12 +88,22 @@ export async function fetchBlock(chainId: string, height: number): Promise<Chron
   }
 }
 
+/// Summary responses omit tx/event arrays and carry counts only. Normalize so
+/// every page can safely read `.transactions` / `.events` without crashing.
+function normalizeBlock(data: any): ChronoBlock {
+  return {
+    ...data,
+    transactions: Array.isArray(data.transactions) ? data.transactions : [],
+    events: Array.isArray(data.events) ? data.events : [],
+  };
+}
+
 export async function fetchBlockByHash(chainId: string, hash: string): Promise<ChronoBlock> {
   try {
     const res = await fetch(`${API_BASE}/v1/chains/${chainId}/blocks/hash/${hash}`);
     if (res.ok) {
       const data = await res.json();
-      return data;
+      return normalizeBlock(data);
     }
     throw new ApiOfflineError(`GET block ${chainId}#${hash} returned HTTP ${res.status}`);
   } catch (e) {
@@ -132,11 +145,19 @@ export async function fetchStats(chainId: string) {
     });
     if (res.ok) {
       const data = await res.json();
-      if (data.data?.stats) {
-        return JSON.parse(data.data.stats);
+      const stats = data.data?.stats;
+      if (stats != null) {
+        // API returns stats as an object; older builds returned a JSON string.
+        return typeof stats === 'string' ? JSON.parse(stats) : stats;
       }
+    } else {
+      // Error responses may be plain text; read them without assuming JSON.
+      const text = (await res.text()).slice(0, 200).trim();
+      throw new ApiOfflineError(
+        `stats query for ${chainId} returned HTTP ${res.status}${text ? `: ${text}` : ''}`
+      );
     }
-    throw new ApiOfflineError(`stats query for ${chainId} returned HTTP ${res.status}`);
+    throw new ApiOfflineError(`stats query for ${chainId} returned no stats`);
   } catch (e) {
     if (e instanceof ApiOfflineError) throw e;
     throw new ApiOfflineError(`stats query for ${chainId} failed (${e})`);

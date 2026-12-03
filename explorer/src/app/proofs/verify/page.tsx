@@ -55,7 +55,7 @@ export default function VerifyPage() {
     const example = {
       proof_system: "SP1 (Zero Knowledge Proof)",
       public_inputs: {
-        chain_id: "bitcoin-light",
+        chain_id: "luckylode",
         block_height: 12402,
         merkle_root: "0x08bcda95e6ef64151687a447cba366250d306ab8f8"
       },

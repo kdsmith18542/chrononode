@@ -8,7 +8,7 @@ interface AttestationWithId extends AttestationEntry {
   id: string;
 }
 
-const KNOWN_CHAINS = ['bitcoin-light', 'dogecoin', 'baals'];
+const KNOWN_CHAINS = ['luckylode', 'bitcoin-light', 'dogecoin', 'baals'];
 
 export default function AttestationsPage() {
   const [filterChain, setFilterChain] = useState('all');
@@ -30,10 +30,8 @@ export default function AttestationsPage() {
         }
       }
       if (all.length === 0) {
-        all.push(
-          { chain_id: "bitcoin-light", address: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", dormant_since_block: 840210, baals_tx_hash: null, status: "confirmed", submitted_at: null, id: "1" },
-          { chain_id: "dogecoin", address: "D7jaS7wEPzE65n7948ia84eaXo99655C3B", dormant_since_block: 5120530, baals_tx_hash: null, status: "confirmed", submitted_at: null, id: "2" },
-        );
+        // No attestations on any indexed chain: show the real empty state.
+        // Never invent rows — this page is an evidence surface.
       }
       setAttestations(all);
       setLoading(false);

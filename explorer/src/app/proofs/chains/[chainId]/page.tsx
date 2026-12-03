@@ -140,7 +140,7 @@ export default function ChainDetailsPage() {
                 {b.block_hash.slice(0, 16)}...
               </div>
               <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
-                {b.transactions.length} txs
+                {b.transactions?.length ?? b.tx_count ?? 0} txs
               </div>
             </div>
           ))}

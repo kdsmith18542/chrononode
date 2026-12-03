@@ -97,7 +97,7 @@ export default function BlockPage() {
           </div>
           <div style={styles.metaRow}>
             <span style={styles.metaLabel}>Tx Count</span>
-            <span style={styles.metaValue}>{block.transactions.length} txs</span>
+            <span style={styles.metaValue}>{block.tx_count ?? block.transactions.length} txs</span>
           </div>
         </div>
 
@@ -130,7 +130,7 @@ export default function BlockPage() {
 
       {/* Transactions list */}
       <div style={styles.tableCard} className="glass-panel">
-        <h2 style={{ marginBottom: '16px' }}>Transactions ({block.transactions.length})</h2>
+        <h2 style={{ marginBottom: '16px' }}>Transactions ({block.tx_count ?? block.transactions.length})</h2>
         <div style={styles.tableWrapper}>
           <table style={styles.table}>
             <thead>
@@ -143,6 +143,13 @@ export default function BlockPage() {
               </tr>
             </thead>
             <tbody>
+              {block.transactions.length === 0 && (
+                <tr>
+                  <td colSpan={5} style={{ ...styles.td, textAlign: 'center', color: 'var(--text-secondary)' }}>
+                    No transaction bodies in this archive response.
+                  </td>
+                </tr>
+              )}
               {block.transactions.map((tx) => (
                 <tr key={tx.tx_hash} style={styles.trRow} className="tr-hover">
                   <td style={styles.td}>
@@ -174,9 +181,9 @@ export default function BlockPage() {
       </div>
 
       {/* Events logs */}
-      {!isBtc && block.events.length > 0 && (
+      {!isBtc && (block.event_count ?? block.events.length) > 0 && (
         <div style={styles.tableCard} className="glass-panel">
-          <h2 style={{ marginBottom: '16px' }}>EVM Event Logs ({block.events.length})</h2>
+          <h2 style={{ marginBottom: '16px' }}>EVM Event Logs ({block.event_count ?? block.events.length})</h2>
           <div style={styles.tableWrapper}>
             <table style={styles.table}>
               <thead>

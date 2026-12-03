@@ -9,7 +9,7 @@ function DashboardInner() {
   const searchParams = useSearchParams();
   const [chains, setChains] = useState<ChainInfo[]>([]);
   const [selectedChain, setSelectedChain] = useState(
-    searchParams.get('chain') || 'bitcoin-light'
+    searchParams.get('chain') || 'luckylode'
   );
   const [stats, setStats] = useState<any>(null);
   const [recentBlocks, setRecentBlocks] = useState<ChronoBlock[]>([]);
@@ -30,18 +30,27 @@ function DashboardInner() {
         setError(null);
         const chainList = await fetchChains();
         setChains(chainList);
-        
+
+        // Resolve the selected chain against what the API actually serves.
+        const effectiveChain = chainList.some((c) => c.chain_id === selectedChain)
+          ? selectedChain
+          : (chainList[0]?.chain_id ?? selectedChain);
+        if (effectiveChain !== selectedChain) {
+          setSelectedChain(effectiveChain);
+          return; // re-run with the resolved chain
+        }
+
         // Load stats for current selected chain
-        const currentStats = await fetchStats(selectedChain);
+        const currentStats = await fetchStats(effectiveChain);
         setStats(currentStats);
 
         // Load latest 8 blocks
-        const latestHeight = currentStats.latest_height || 1000;
+        const latestHeight = currentStats.latest_height || 0;
         const blocks: ChronoBlock[] = [];
         for (let i = 0; i < 8; i++) {
           const h = latestHeight - i;
           if (h >= 0) {
-            blocks.push(await fetchBlock(selectedChain, h));
+            blocks.push(await fetchBlock(effectiveChain, h));
           }
         }
         setRecentBlocks(blocks);
@@ -117,13 +126,13 @@ function DashboardInner() {
 
             <div style={styles.statCard} className="glass-panel">
               <span style={styles.statLabel}>Total Transactions</span>
-              <span style={styles.statValue}>{stats?.tx_count?.toLocaleString() ?? 0}</span>
+              <span style={styles.statValue}>{stats?.tx_count != null ? stats.tx_count.toLocaleString() : '—'}</span>
               <span style={styles.statSublabel}>Processed in DB Index</span>
             </div>
 
             <div style={styles.statCard} className="glass-panel">
               <span style={styles.statLabel}>Event Logs Count</span>
-              <span style={styles.statValue}>{stats?.event_count?.toLocaleString() ?? 0}</span>
+              <span style={styles.statValue}>{stats?.event_count != null ? stats.event_count.toLocaleString() : '—'}</span>
               <span style={styles.statSublabel}>Triggered by contract emissions</span>
             </div>
 
@@ -172,11 +181,11 @@ function DashboardInner() {
 
                     <div style={styles.blockStatsCol}>
                       <div style={styles.blockStatItem}>
-                        <span style={styles.blockStatNum}>{block.transactions.length}</span>
+                        <span style={styles.blockStatNum}>{block.transactions?.length ?? block.tx_count ?? 0}</span>
                         <span style={styles.blockStatName}>txs</span>
                       </div>
                       <div style={styles.blockStatItem}>
-                        <span style={styles.blockStatNum}>{block.events.length}</span>
+                        <span style={styles.blockStatNum}>{block.events?.length ?? block.event_count ?? 0}</span>
                         <span style={styles.blockStatName}>events</span>
                       </div>
                     </div>
@@ -202,7 +211,7 @@ function DashboardInner() {
                   <div style={styles.logLines}>
                     {recentBlocks.length > 0 ? recentBlocks.slice(0, 5).map((b, idx) => (
                       <div key={idx} style={styles.logLine} className="code-font">
-                        #{b.height} — {b.block_hash.slice(0, 16)}... — {b.transactions.length} txs
+                        #{b.height} — {b.block_hash.slice(0, 16)}... — {b.transactions?.length ?? b.tx_count ?? 0} txs
                       </div>
                     )) : (
                       <div style={{ ...styles.logLine, color: 'var(--text-muted)' }}>

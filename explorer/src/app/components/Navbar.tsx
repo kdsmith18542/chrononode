@@ -18,7 +18,7 @@ export default function Navbar() {
   const router = useRouter();
   const params = useParams();
   
-  const [selectedChain, setSelectedChain] = useState('bitcoin-light');
+  const [selectedChain, setSelectedChain] = useState('luckylode');
   const [searchQuery, setSearchQuery] = useState('');
   const [showDropdown, setShowDropdown] = useState(false);
   const [chains, setChains] = useState<ChainInfo[]>([]);

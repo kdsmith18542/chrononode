@@ -18,7 +18,7 @@ const API_BASE = process.env.NEXT_PUBLIC_CHRONONODE_API || 'http://localhost:808
 
 export default function CheckpointsPage() {
   const params = useParams();
-  const chainId = (params?.chainId as string) || 'bitcoin-light';
+  const chainId = (params?.chainId as string) || 'luckylode';
 
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   const [loading, setLoading] = useState(true);
