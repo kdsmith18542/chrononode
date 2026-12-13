@@ -1147,14 +1147,13 @@ async fn get_sp1_proof(
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
         #[cfg(feature = "zkvm")]
-        let transactions = block
-            .transactions
-            .iter()
-            .map(|tx| chrononode_core::zkvm::TxSummary {
-                sender: chrononode_core::zkvm::bytes_to_address(&chain_id, &tx.sender),
-                recipient: chrononode_core::zkvm::bytes_to_address(&chain_id, &tx.recipient),
-            })
-            .collect();
+        let transactions = crate::proof_inputs::block_tx_summaries(
+            pipeline.index.as_ref(),
+            &chain_id,
+            &block.transactions,
+        )
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         #[cfg(not(feature = "zkvm"))]
         let transactions: Vec<()> = Vec::new();
 
@@ -1198,7 +1197,9 @@ async fn get_sp1_proof(
             ));
         }
         if mock {
-            tracing::warn!("serving MOCK SP1 dormancy proof (explicit server opt-in; not a real proof)");
+            tracing::warn!(
+                "serving MOCK SP1 dormancy proof (explicit server opt-in; not a real proof)"
+            );
         }
 
         let (zk_proof, public_inputs) = if mock {

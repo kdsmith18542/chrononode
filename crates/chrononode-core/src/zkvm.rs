@@ -46,7 +46,7 @@ pub struct GuestInput {
 
 /// Helper function to convert raw byte representation of sender/recipient addresses to hex or UTF8 string.
 pub fn bytes_to_address(chain_id: &str, bytes: &[u8]) -> String {
-    if chain_id == "bitcoin" || chain_id == "dogecoin" {
+    if chain_id == "bitcoin" || chain_id == "dogecoin" || chain_id == "luckylode" {
         String::from_utf8(bytes.to_vec()).unwrap_or_else(|_| hex::encode(bytes))
     } else if chain_id == "ethereum" {
         let h = hex::encode(bytes);
@@ -184,4 +184,20 @@ pub fn verify_sp1_proof(
         "zkVM feature is not enabled. Rebuild with `--features zkvm` AND provide the SP1 guest ELF built offline via `cargo prove build` in crates/chrononode-zkvm-program (set CHRONONODE_SP1_ELF to target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program). Refusing to verify as if it were a mock proof."
             .into(),
     ))
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::bytes_to_address;
+
+    #[test]
+    fn luckylode_addresses_stay_readable() {
+        // The Lucky Lode adapter stores addresses as UTF-8, like Bitcoin.
+        // Hex-encoding them would make the dormancy proof compare strings
+        // that never match the watched address.
+        assert_eq!(
+            bytes_to_address("luckylode", b"LVdZ4w8wbbGEGU3hpqpXQ2TVcUeh2xX9Ld"),
+            "LVdZ4w8wbbGEGU3hpqpXQ2TVcUeh2xX9Ld"
+        );
+    }
 }

@@ -1,6 +1,9 @@
 use crate::{block::AuxPowInfo, block::MergeStatus, ChronoBlock, CoreError, Result};
 use async_trait::async_trait;
 
+/// `(chain_id, aux_root, tree_size)` decoded from a block's `auxpow_commitment`.
+pub type CommitmentFields = (Vec<u8>, Vec<u8>, u64);
+
 /// Adapter capable of parsing and verifying merged-mining (auxpow) links
 /// between a parent chain and a child chain.
 #[async_trait]
@@ -69,14 +72,13 @@ impl TrellisMergeAdapter {
     /// Returns `(chain_id, aux_root, tree_size)`, or `None` when the block
     /// carries no commitment (non-merged block). Errors only on malformed
     /// JSON or non-hex fields.
-    pub fn parse_commitment_extra_data(
-        block: &ChronoBlock,
-    ) -> Result<Option<(Vec<u8>, Vec<u8>, u64)>> {
+    pub fn parse_commitment_extra_data(block: &ChronoBlock) -> Result<Option<CommitmentFields>> {
         if block.extra_data.is_empty() {
             return Ok(None);
         }
-        let extra: serde_json::Value = serde_json::from_slice(&block.extra_data)
-            .map_err(|e| CoreError::Adapter(format!("merge: invalid block extra_data JSON: {e}")))?;
+        let extra: serde_json::Value = serde_json::from_slice(&block.extra_data).map_err(|e| {
+            CoreError::Adapter(format!("merge: invalid block extra_data JSON: {e}"))
+        })?;
         let commitment = match extra.get("auxpow_commitment") {
             Some(c) => c,
             None => return Ok(None),
@@ -109,8 +111,9 @@ impl TrellisMergeAdapter {
         if block.extra_data.is_empty() {
             return Ok(None);
         }
-        let extra: serde_json::Value = serde_json::from_slice(&block.extra_data)
-            .map_err(|e| CoreError::Adapter(format!("merge: invalid block extra_data JSON: {e}")))?;
+        let extra: serde_json::Value = serde_json::from_slice(&block.extra_data).map_err(|e| {
+            CoreError::Adapter(format!("merge: invalid block extra_data JSON: {e}"))
+        })?;
         let hex_str = extra
             .get("parent_block_hash")
             .and_then(|v| v.as_str())
@@ -128,11 +131,7 @@ impl TrellisMergeAdapter {
     /// block's embedded `aux_root` equals `info.commitment_root`. When the
     /// block embeds a parent reference it must equal
     /// `info.parent_block_hash`.
-    pub fn verify_against_block(
-        &self,
-        block: &ChronoBlock,
-        info: &AuxPowInfo,
-    ) -> Result<bool> {
+    pub fn verify_against_block(&self, block: &ChronoBlock, info: &AuxPowInfo) -> Result<bool> {
         if block.chain_id != info.child_chain_id || block.height != info.child_height {
             return Ok(false);
         }
@@ -174,13 +173,13 @@ impl MergeAdapter for TrellisMergeAdapter {
         if block.chain_id != TRELLIS_CHILD_CHAIN {
             return Ok(None);
         }
-        let Some((chain_id, aux_root, tree_size)) =
-            Self::parse_commitment_extra_data(block)?
+        let Some((chain_id, aux_root, tree_size)) = Self::parse_commitment_extra_data(block)?
         else {
             return Ok(None);
         };
-        let extra: serde_json::Value = serde_json::from_slice(&block.extra_data)
-            .map_err(|e| CoreError::Adapter(format!("merge: invalid block extra_data JSON: {e}")))?;
+        let extra: serde_json::Value = serde_json::from_slice(&block.extra_data).map_err(|e| {
+            CoreError::Adapter(format!("merge: invalid block extra_data JSON: {e}"))
+        })?;
         let parent_block_hash = extra
             .get("parent_block_hash")
             .and_then(|v| v.as_str())
@@ -188,15 +187,15 @@ impl MergeAdapter for TrellisMergeAdapter {
             .transpose()
             .map_err(|e| CoreError::Adapter(format!("merge: bad parent_block_hash hex: {e}")))?
             .unwrap_or_default();
-        let parent_height = extra
-            .get("parent_height")
-            .and_then(|v| v.as_u64());
+        let parent_height = extra.get("parent_height").and_then(|v| v.as_u64());
         let branch = match extra.get("branch").and_then(|v| v.as_array()) {
             Some(items) => items
                 .iter()
                 .map(|v| {
                     v.as_str()
-                        .ok_or_else(|| CoreError::Adapter("merge: branch entry not a hex string".into()))
+                        .ok_or_else(|| {
+                            CoreError::Adapter("merge: branch entry not a hex string".into())
+                        })
                         .and_then(|s| {
                             hex::decode(s).map_err(|e| {
                                 CoreError::Adapter(format!("merge: bad branch hex: {e}"))
@@ -277,7 +276,10 @@ impl MergeAdapter for TrellisMergeAdapter {
 mod trellis_merge_tests {
     use super::*;
 
-    fn child_block_with_commitment(aux_root_hex: &str, parent_hash_hex: Option<&str>) -> ChronoBlock {
+    fn child_block_with_commitment(
+        aux_root_hex: &str,
+        parent_hash_hex: Option<&str>,
+    ) -> ChronoBlock {
         let mut extra = serde_json::json!({
             "auxpow_commitment": {
                 "chain_id": hex::encode("trl!"),

@@ -262,6 +262,17 @@ pub trait IndexBackend: Send + Sync {
 
     async fn get_last_seen(&self, chain_id: &str, address: &str) -> Result<Option<(u64, String)>>;
 
+    /// Address an output was credited to (`txid:vout`), when the utxo index
+    /// has it. Lets ingest attribute a spend to the wallet it came from.
+    async fn get_utxo_address(
+        &self,
+        _chain_id: &str,
+        _tx_hash_hex: &str,
+        _vout_index: u32,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     async fn set_dormant(
         &self,
         chain_id: &str,
@@ -382,6 +393,15 @@ pub async fn open_index(
 
 #[async_trait]
 impl IndexBackend for SqliteIndex {
+    async fn get_utxo_address(
+        &self,
+        chain_id: &str,
+        tx_hash_hex: &str,
+        vout_index: u32,
+    ) -> Result<Option<String>> {
+        SqliteIndex::get_utxo_address(self, chain_id, tx_hash_hex, vout_index).await
+    }
+
     async fn register_chain(
         &self,
         chain_id: &str,
@@ -791,6 +811,15 @@ impl IndexBackend for SqliteIndex {
 #[cfg(feature = "postgres")]
 #[async_trait]
 impl IndexBackend for PostgresIndex {
+    async fn get_utxo_address(
+        &self,
+        chain_id: &str,
+        tx_hash_hex: &str,
+        vout_index: u32,
+    ) -> Result<Option<String>> {
+        PostgresIndex::get_utxo_address(self, chain_id, tx_hash_hex, vout_index).await
+    }
+
     async fn register_chain(
         &self,
         chain_id: &str,

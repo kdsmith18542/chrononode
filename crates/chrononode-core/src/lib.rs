@@ -4,6 +4,7 @@ pub mod block;
 pub mod chain;
 pub mod config;
 pub mod dormancy;
+pub mod dormancy_window;
 pub mod error;
 pub mod evidence;
 pub mod merge;
