@@ -37,6 +37,11 @@ pub struct GuestInput {
     pub tree_size: u32,
     #[serde(default)]
     pub commitment_hex: String,
+    /// EVM address that receives the reward (dormancy mode). Committed in the public values
+    /// so a proof cannot be redirected to another recipient. Must stay the last field, in the
+    /// same order as the guest program's copy of this struct.
+    #[serde(default)]
+    pub recipient: String,
 }
 
 /// Helper function to convert raw byte representation of sender/recipient addresses to hex or UTF8 string.

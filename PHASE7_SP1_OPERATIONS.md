@@ -100,7 +100,8 @@ cargo test sp1_dormancy_tests --features zkvm
 
 ```bash
 # Requires chain to have dormant address on watch list
-chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --mock
+chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat \
+  --recipient 0xYourEvmAddress --mock
 
 # Output:
 # {
@@ -112,10 +113,10 @@ chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --mock
 #   "threshold_blocks": 26280,
 #   "proof_type": "sp1_groth16",
 #   "zk_proof": "...<hex-encoded Groth16 proof>...",
-#   "public_inputs": "...<hex-encoded commitments>...",
+#   "public_inputs": "...<hex abi.encode(chainId, address, dormantSince, current, threshold, recipient)>...",
 #   "signer_pubkey": null,
 #   "signature": null,
-#   "evm_wallet": null
+#   "evm_wallet": "0xYourEvmAddress"
 # }
 ```
 
@@ -123,10 +124,10 @@ chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --mock
 
 ```bash
 # Remove --mock flag (takes ~30 seconds on modern CPU)
-chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat
+chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --recipient 0xYourEvmAddress
 
 # Save to file for later submission
-chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --out proof.json
+chrononode prove --chain bitcoin --zkvm sp1 --address 1A1z7agoat --recipient 0xYourEvmAddress --out proof.json
 
 # Proof is ready for on-chain verification
 cat proof.json

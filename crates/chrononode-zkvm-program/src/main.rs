@@ -3,6 +3,10 @@ sp1_zkvm::entrypoint!(main);
 
 use serde::{Deserialize, Serialize};
 
+// Shared with the host (chrononode-core) so the encoding is tested off the zkVM.
+#[path = "../../chrononode-core/src/public_values.rs"]
+mod public_values;
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct TxSummary {
     pub sender: String,
@@ -39,6 +43,11 @@ pub struct GuestInput {
     pub tree_size: u32,
     #[serde(default)]
     pub commitment_hex: String,
+    /// EVM address that receives the reward (dormancy mode). Committed in the public values
+    /// so a proof cannot be redirected to another recipient. Must stay the last field, in the
+    /// same order as the host's copy (chrononode-core zkvm.rs) of this struct.
+    #[serde(default)]
+    pub recipient: String,
 }
 
 pub fn main() {
@@ -135,10 +144,18 @@ pub fn main() {
         }
     }
 
-    // Commit public output commitments to the proof output
-    sp1_zkvm::io::commit(&input.chain_id);
-    sp1_zkvm::io::commit(&input.address);
-    sp1_zkvm::io::commit(&input.dormant_since_block);
-    sp1_zkvm::io::commit(&input.current_block);
-    sp1_zkvm::io::commit(&input.threshold_blocks);
+    // Commit the claim as one ABI-encoded blob, exactly what the Resurgence hub's
+    // SP1DormancyVerifier.expectedPublicValues produces:
+    // abi.encode(bytes32 chainId, string walletAddress, uint64 dormantSinceBlock,
+    //            uint64 currentBlock, uint64 thresholdBlocks, address recipient)
+    let public_values = public_values::encode_dormancy_public_values(
+        &input.chain_id,
+        &input.address,
+        input.dormant_since_block,
+        input.current_block,
+        input.threshold_blocks,
+        &input.recipient,
+    )
+    .expect("invalid dormancy public values (chain_id, address or recipient)");
+    sp1_zkvm::io::commit_slice(&public_values);
 }

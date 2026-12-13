@@ -9,6 +9,7 @@ pub mod evidence;
 pub mod merge;
 pub mod policy;
 pub mod proof;
+pub mod public_values;
 pub mod signing;
 pub mod zkvm;
 

@@ -79,6 +79,7 @@ mod sp1_dormancy_tests {
             aux_root_hex: String::new(),
             tree_size: 0,
             commitment_hex: String::new(),
+            recipient: String::new(),
         };
 
         assert_eq!(input.chain_id, "bitcoin");
@@ -87,6 +88,7 @@ mod sp1_dormancy_tests {
         assert_eq!(input.current_block, 3);
         assert_eq!(input.threshold_blocks, 1);
         assert_eq!(input.blocks.len(), 3);
+        assert!(input.recipient.is_empty());
     }
 
     /// Test bytes_to_address helper for different chain types
@@ -229,6 +231,7 @@ mod sp1_cli_tests {
             aux_root_hex: String::new(),
             tree_size: 0,
             commitment_hex: String::new(),
+            recipient: String::new(),
         };
 
         let (proof_hex, public_inputs_hex) = generate_sp1_proof(&[], &input, true).unwrap();

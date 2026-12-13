@@ -837,7 +837,10 @@ async fn test_api_get_sp1_proof() {
     });
     let app = build_router(state);
 
-    let uri = format!("/v1/proofs/{}/sp1?mock=true", address);
+    let uri = format!(
+        "/v1/proofs/{}/sp1?mock=true&recipient={}",
+        address, TEST_RECIPIENT
+    );
     let response = app
         .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
         .await
@@ -853,10 +856,40 @@ async fn test_api_get_sp1_proof() {
         assert!(proof["zk_proof"].is_string());
         assert!(proof["public_inputs"].is_string());
         assert_eq!(proof["address"].as_str().unwrap(), address);
+        assert_eq!(proof["evm_wallet"].as_str().unwrap(), TEST_RECIPIENT);
     }
     #[cfg(not(feature = "zkvm"))]
     {
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+}
+
+const TEST_RECIPIENT: &str = "0x00000000000000000000000000000000000000aa";
+
+#[tokio::test]
+async fn test_api_get_sp1_proof_requires_recipient() {
+    let (pipeline, _dir) = setup_test_state().await;
+    let state = Arc::new(ApiState {
+        pipeline: Some(pipeline),
+        metrics: ApiMetrics::new(),
+        api_key: None,
+        rate_limiter: RateLimiter::new(1000),
+        operator_keypair: None,
+        artifact_registry_path: None,
+    });
+    let app = build_router(state);
+
+    for uri in [
+        "/v1/proofs/1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa/sp1?mock=true".to_string(),
+        "/v1/proofs/1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa/sp1?mock=true&recipient=0x1234".to_string(),
+        "/v1/proofs/1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa/sp1?mock=true&recipient=0x0000000000000000000000000000000000000000".to_string(),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{}", uri);
     }
 }
 
@@ -890,7 +923,10 @@ async fn test_api_verify_sp1_proof() {
     #[cfg(feature = "zkvm")]
     {
         // 1. Get the mock SP1 proof
-        let uri = format!("/v1/proofs/{}/sp1?mock=true", address);
+        let uri = format!(
+            "/v1/proofs/{}/sp1?mock=true&recipient={}",
+            address, TEST_RECIPIENT
+        );
         let response = app
             .clone()
             .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
@@ -946,6 +982,7 @@ async fn test_api_verify_sp1_proof() {
                 aux_root_hex: String::new(),
                 tree_size: 0,
                 commitment_hex: String::new(),
+                recipient: String::new(),
             }).unwrap()),
             "mock": true
         });
