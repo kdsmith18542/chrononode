@@ -1,0 +1,156 @@
+//! Public values committed by the SP1 dormancy program.
+//!
+//! The Resurgence hub's `SP1DormancyVerifier` binds a claim to its proof by requiring the
+//! proof's public values to equal, byte for byte,
+//!
+//! ```text
+//! abi.encode(bytes32 chainId, string walletAddress, uint64 dormantSinceBlock,
+//!            uint64 currentBlock, uint64 thresholdBlocks, address recipient)
+//! ```
+//!
+//! where `chainId` is the chain name as right-padded ASCII (ethers
+//! `encodeBytes32String("bitcoin")`) and `recipient` is the EVM address that receives the
+//! reward. This file has no dependencies beyond `hex` and `alloc`, so the guest program
+//! includes it directly (`#[path]`) and the host tests the exact same code.
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+/// Chain name as a Solidity `bytes32`: ASCII bytes, right-padded with zeros.
+pub fn chain_id_bytes32(chain_id: &str) -> Result<[u8; 32], &'static str> {
+    let bytes = chain_id.as_bytes();
+    if bytes.is_empty() {
+        return Err("chain_id is empty");
+    }
+    if bytes.len() > 32 {
+        return Err("chain_id is longer than 32 bytes");
+    }
+    if !chain_id.is_ascii() {
+        return Err("chain_id must be ASCII");
+    }
+    let mut out = [0u8; 32];
+    out[..bytes.len()].copy_from_slice(bytes);
+    Ok(out)
+}
+
+/// Parse a `0x`-prefixed, 20-byte EVM address. The zero address is rejected because the hub
+/// rejects it as a recipient.
+pub fn parse_evm_address(address: &str) -> Result<[u8; 20], &'static str> {
+    let hex_part = address
+        .strip_prefix("0x")
+        .or_else(|| address.strip_prefix("0X"))
+        .ok_or("recipient must start with 0x")?;
+    if hex_part.len() != 40 {
+        return Err("recipient must be 20 bytes (40 hex characters)");
+    }
+    let mut out = [0u8; 20];
+    hex::decode_to_slice(hex_part, &mut out).map_err(|_| "recipient is not valid hex")?;
+    if out == [0u8; 20] {
+        return Err("recipient must not be the zero address");
+    }
+    Ok(out)
+}
+
+fn u64_word(value: u64) -> [u8; 32] {
+    let mut word = [0u8; 32];
+    word[24..].copy_from_slice(&value.to_be_bytes());
+    word
+}
+
+/// ABI-encode the dormancy claim exactly as `SP1DormancyVerifier.expectedPublicValues` does.
+pub fn encode_dormancy_public_values(
+    chain_id: &str,
+    wallet_address: &str,
+    dormant_since_block: u64,
+    current_block: u64,
+    threshold_blocks: u64,
+    recipient: &str,
+) -> Result<Vec<u8>, &'static str> {
+    let chain = chain_id_bytes32(chain_id)?;
+    let recipient = parse_evm_address(recipient)?;
+    let wallet = wallet_address.as_bytes();
+    if wallet.is_empty() {
+        return Err("wallet address is empty");
+    }
+
+    // Six head words; the string is dynamic, so its head word is the offset to its tail.
+    const HEAD_WORDS: u64 = 6;
+    let padded_len = (wallet.len() + 31) / 32 * 32;
+    let mut out = Vec::with_capacity(32 * 7 + padded_len);
+
+    out.extend_from_slice(&chain);
+    out.extend_from_slice(&u64_word(HEAD_WORDS * 32));
+    out.extend_from_slice(&u64_word(dormant_since_block));
+    out.extend_from_slice(&u64_word(current_block));
+    out.extend_from_slice(&u64_word(threshold_blocks));
+    let mut recipient_word = [0u8; 32];
+    recipient_word[12..].copy_from_slice(&recipient);
+    out.extend_from_slice(&recipient_word);
+
+    // Tail: string length, then the bytes padded to a whole word.
+    out.extend_from_slice(&u64_word(wallet.len() as u64));
+    out.extend_from_slice(wallet);
+    out.resize(32 * 7 + padded_len, 0);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RECIPIENT: &str = "0x00000000000000000000000000000000000000aa";
+
+    #[test]
+    fn chain_id_is_right_padded_ascii() {
+        let id = chain_id_bytes32("bitcoin").unwrap();
+        assert_eq!(&id[..7], b"bitcoin");
+        assert!(id[7..].iter().all(|b| *b == 0));
+        assert!(chain_id_bytes32("").is_err());
+        assert!(chain_id_bytes32(&"x".repeat(33)).is_err());
+    }
+
+    #[test]
+    fn recipient_is_validated() {
+        assert!(parse_evm_address(RECIPIENT).is_ok());
+        assert!(parse_evm_address("00000000000000000000000000000000000000aa").is_err());
+        assert!(parse_evm_address("0x00aa").is_err());
+        assert!(parse_evm_address("0xzz000000000000000000000000000000000000aa").is_err());
+        assert!(parse_evm_address("0x0000000000000000000000000000000000000000").is_err());
+    }
+
+    /// Expected bytes computed with ethers v6:
+    /// AbiCoder.defaultAbiCoder().encode(
+    ///   ["bytes32","string","uint64","uint64","uint64","address"],
+    ///   [encodeBytes32String("bitcoin"), "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
+    ///    100000, 850000, 26280, "0x00000000000000000000000000000000000000aa"])
+    #[test]
+    fn matches_solidity_abi_encode() {
+        let encoded = encode_dormancy_public_values(
+            "bitcoin",
+            "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
+            100_000,
+            850_000,
+            26_280,
+            RECIPIENT,
+        )
+        .unwrap();
+        let expected = concat!(
+            "626974636f696e00000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000c0",
+            "00000000000000000000000000000000000000000000000000000000000186a0",
+            "00000000000000000000000000000000000000000000000000000000000cf850",
+            "00000000000000000000000000000000000000000000000000000000000066a8",
+            "00000000000000000000000000000000000000000000000000000000000000aa",
+            "0000000000000000000000000000000000000000000000000000000000000022",
+            "3141317a5031655035514765666932444d505466544c35534c6d763744697666",
+            "4e61000000000000000000000000000000000000000000000000000000000000",
+        );
+        assert_eq!(hex::encode(&encoded), expected);
+    }
+
+    #[test]
+    fn rejects_missing_recipient() {
+        assert!(encode_dormancy_public_values("bitcoin", "addr", 1, 2, 1, "").is_err());
+    }
+}

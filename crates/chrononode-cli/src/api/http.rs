@@ -1056,6 +1056,8 @@ async fn get_dormancy_proof(
 #[derive(Deserialize, ToSchema)]
 pub struct Sp1ProofQuery {
     pub mock: Option<bool>,
+    /// EVM address that will receive the reward; committed in the proof's public values.
+    pub recipient: Option<String>,
 }
 
 #[allow(unused_variables, unused_mut)]
@@ -1074,6 +1076,19 @@ async fn get_sp1_proof(
 
     let adapter = pipeline.get_adapter().await;
     let chain_id = adapter.chain_id().to_string();
+
+    let recipient = query.recipient.clone().unwrap_or_default();
+    chrononode_core::public_values::chain_id_bytes32(&chain_id).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!(
+                "chain {} cannot be used for an SP1 dormancy proof: {}",
+                chain_id, e
+            ),
+        )
+    })?;
+    chrononode_core::public_values::parse_evm_address(&recipient)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid recipient: {}", e)))?;
 
     let dormant = pipeline
         .index
@@ -1168,6 +1183,7 @@ async fn get_sp1_proof(
             aux_root_hex: String::new(),
             tree_size: 0,
             commitment_hex: String::new(),
+            recipient: recipient.clone(),
         };
 
         // Never default to mock: an absent `?mock=` param means real proving.
@@ -1206,7 +1222,7 @@ async fn get_sp1_proof(
             threshold_blocks,
             signer_pubkey: None,
             signature: None,
-            evm_wallet: None,
+            evm_wallet: Some(recipient),
             proof_type: "sp1_groth16".to_string(),
             zk_proof: Some(zk_proof),
             public_inputs: Some(public_inputs),
@@ -1224,6 +1240,7 @@ async fn get_sp1_proof(
         let _ = dormant_since_block;
         let _ = threshold_blocks;
         let _ = blocks;
+        let _ = recipient;
         Err((
             StatusCode::NOT_IMPLEMENTED,
             "zkVM feature is not enabled. Build with --features zkvm to enable SP1 proving."

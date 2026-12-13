@@ -72,6 +72,10 @@ pub enum Commands {
         #[arg(long)]
         address: Option<String>,
 
+        /// EVM address that will receive the reward (required for zkVM proof; committed in the proof)
+        #[arg(long)]
+        recipient: Option<String>,
+
         /// Generate mock proof (fast execution, no cryptography)
         #[arg(long, default_value_t = false)]
         mock: bool,
