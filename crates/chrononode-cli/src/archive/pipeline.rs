@@ -208,6 +208,43 @@ impl ArchivePipeline {
             }
         }
 
+        // UTXO spends: an input names `txid:vout`, not an address, so the
+        // tx-level sender never matches a watched wallet. Resolve each spent
+        // outpoint to the address it was credited to and record the spend as
+        // that wallet's activity, or a wallet that moved its coins out would
+        // still look dormant.
+        for tx in &block.transactions {
+            let tx_hash_hex = tx.tx_hash_hex();
+            for (prev_txid, prev_vout) in spent_outpoints(tx) {
+                let owner = match self
+                    .index
+                    .get_utxo_address(chain_id, &prev_txid, prev_vout)
+                    .await
+                {
+                    Ok(Some(owner)) => owner,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        tracing::warn!("Failed to resolve spent outpoint: {}", e);
+                        continue;
+                    }
+                };
+                if self
+                    .index
+                    .is_address_watched(chain_id, &owner)
+                    .await
+                    .unwrap_or(false)
+                {
+                    if let Err(e) = self
+                        .index
+                        .record_activity(chain_id, &owner, height, &tx_hash_hex)
+                        .await
+                    {
+                        tracing::warn!("Failed to record spend activity: {}", e);
+                    }
+                }
+            }
+        }
+
         // Trigger block pruning logic based on configuration
         let mut prunable_blocks = Vec::new();
         match self.config.pruning.mode {
@@ -350,7 +387,7 @@ impl ArchivePipeline {
 }
 
 /// Addresses from every output in the adapter's `extra_data` JSON.
-fn extra_output_addresses(tx: &chrononode_core::ChronoTx) -> Vec<String> {
+pub fn extra_output_addresses(tx: &chrononode_core::ChronoTx) -> Vec<String> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&tx.extra_data) else {
         return Vec::new();
     };
@@ -376,6 +413,24 @@ fn extra_output_addresses(tx: &chrononode_core::ChronoTx) -> Vec<String> {
     addresses.sort();
     addresses.dedup();
     addresses
+}
+
+/// Outpoints (`txid`, `vout`) a UTXO transaction spends, read from the
+/// adapter's `vin` in `extra_data`. Coinbase inputs carry no outpoint.
+pub fn spent_outpoints(tx: &chrononode_core::ChronoTx) -> Vec<(String, u32)> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&tx.extra_data) else {
+        return Vec::new();
+    };
+    let Some(vin) = value.get("vin").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    vin.iter()
+        .filter_map(|input| {
+            let txid = input.get("txid")?.as_str()?;
+            let vout = input.get("vout")?.as_u64()?;
+            Some((txid.to_string(), u32::try_from(vout).ok()?))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -414,6 +469,25 @@ mod tests {
                 "RSingle".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn spent_outpoints_reads_vin_and_skips_coinbase() {
+        let tx = tx_with_extra(serde_json::json!({
+            "vin": [
+                { "coinbase": "03abcd" },
+                { "txid": "aa", "vout": 1 },
+                { "txid": "bb", "vout": 0 },
+                { "txid": "cc" },
+            ],
+            "vout": []
+        }));
+        assert_eq!(
+            spent_outpoints(&tx),
+            vec![("aa".to_string(), 1), ("bb".to_string(), 0)]
+        );
+        let empty = tx_with_extra(serde_json::json!({}));
+        assert!(spent_outpoints(&empty).is_empty());
     }
 
     #[test]

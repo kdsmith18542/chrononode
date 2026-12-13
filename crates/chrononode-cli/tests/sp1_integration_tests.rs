@@ -114,6 +114,15 @@ mod sp1_dormancy_tests {
         assert_eq!(result, "DFundooostash7QQQq");
     }
 
+    #[test]
+    fn test_bytes_to_address_luckylode() {
+        // The Lucky Lode adapter stores addresses as UTF-8, like Bitcoin;
+        // hex-encoding them would make the proof compare the wrong strings.
+        let ll_addr_bytes = b"LVdZ4w8wbbGEGU3hpqpXQ2TVcUeh2xX9Ld";
+        let result = bytes_to_address("luckylode", ll_addr_bytes);
+        assert_eq!(result, "LVdZ4w8wbbGEGU3hpqpXQ2TVcUeh2xX9Ld");
+    }
+
     /// Test block chain contiguity validation would occur in guest program
     #[test]
     fn test_block_chain_contiguity() {

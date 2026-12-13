@@ -7,6 +7,7 @@ pub mod evm;
 pub mod index;
 pub mod metrics;
 pub mod policy_compiler;
+pub mod proof_inputs;
 pub mod settings;
 pub mod storage;
 pub mod transfer_watcher;

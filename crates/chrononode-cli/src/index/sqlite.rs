@@ -249,6 +249,17 @@ impl SqliteIndex {
         .await
         .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
 
+        // Spends are wallet activity: keep the spending tx so dormancy can
+        // point at it. Older databases gain the column here (error ignored
+        // when it already exists).
+        let _ = sqlx::query("ALTER TABLE utxos ADD COLUMN spent_tx_hash_hex TEXT")
+            .execute(&self.pool)
+            .await;
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_utxos_address ON utxos(chain_id, address)")
+            .execute(&self.pool)
+            .await
+            .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS watched_addresses (
                 chain_id TEXT NOT NULL,
@@ -1138,10 +1149,11 @@ impl SqliteIndex {
                             in_val.get("vout").and_then(|v| v.as_i64()),
                         ) {
                             sqlx::query(
-                                "UPDATE utxos SET spent_block_height = ?
+                                "UPDATE utxos SET spent_block_height = ?, spent_tx_hash_hex = ?
                                  WHERE chain_id = ? AND tx_hash_hex = ? AND vout_index = ? AND spent_block_height IS NULL",
                             )
                             .bind(block.height as i64)
+                            .bind(hex::encode(&tx_item.tx_hash))
                             .bind(block.chain_id)
                             .bind(in_txid)
                             .bind(in_vout)
@@ -1500,36 +1512,37 @@ impl SqliteIndex {
         Ok(rows)
     }
 
+    /// Address an output was credited to, if the utxo index has it. Used to
+    /// attribute a spend (an input naming `txid:vout`) to the wallet it
+    /// came from.
+    pub async fn get_utxo_address(
+        &self,
+        chain_id: &str,
+        tx_hash_hex: &str,
+        vout_index: u32,
+    ) -> Result<Option<String>> {
+        let row: Option<(Option<String>,)> = sqlx::query_as(
+            "SELECT address FROM utxos WHERE chain_id = ?1 AND tx_hash_hex = ?2 AND vout_index = ?3",
+        )
+        .bind(chain_id)
+        .bind(tx_hash_hex)
+        .bind(vout_index as i32)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        Ok(row.and_then(|(a,)| a))
+    }
+
     pub async fn get_last_seen(
         &self,
         chain_id: &str,
         address: &str,
     ) -> Result<Option<(u64, String)>> {
-        // Match across key forms (raw watch entries vs hex-keyed activity).
+        // Newest of: the watched-address activity log, the transaction
+        // index, outputs credited to the address and outputs it spent.
+        // Taking only the activity log would miss spends and any history
+        // ingested before the address was watched.
         let keys = chrononode_core::evidence::address_index_keys(address);
-        let placeholders = (2..=keys.len() + 1)
-            .map(|i| format!("?{}", i))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT block_height, tx_hash_hex FROM address_activity
-             WHERE chain_id = ?1 AND address IN ({}) ORDER BY block_height DESC, last_seen_at DESC LIMIT 1",
-            placeholders
-        );
-        let mut query = sqlx::query_as::<_, (i64, String)>(&sql).bind(chain_id);
-        for key in &keys {
-            query = query.bind(key);
-        }
-        let row: Option<(i64, String)> = query
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
-        if let Some((h, tx)) = row {
-            return Ok(Some((h as u64, tx)));
-        }
-        // No explicit activity entry: fall back to indexed transfers and
-        // utxo credits so dormancy still sees addresses that only ever
-        // appeared as a later output of a batched transaction.
         Ok(self
             .get_address_last_seen(chain_id, &keys)
             .await?
@@ -1621,6 +1634,29 @@ impl SqliteIndex {
             placeholders
         );
         let mut query = sqlx::query_as::<_, (i64, String, Option<i64>)>(&out_sql).bind(chain_id);
+        for key in address_keys {
+            query = query.bind(key);
+        }
+        consider(
+            query
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?,
+        );
+
+        // Spending an output is activity too. Without this, a wallet that
+        // received coins long ago and moved them out recently would still
+        // look dormant (the spend's inputs name outpoints, not addresses).
+        let spent_sql = format!(
+            "SELECT u.spent_block_height, COALESCE(u.spent_tx_hash_hex, u.tx_hash_hex), b.timestamp
+             FROM utxos u
+             LEFT JOIN archived_blocks b
+               ON b.chain_id = u.chain_id AND b.height = u.spent_block_height
+             WHERE u.chain_id = ?1 AND u.address IN ({0}) AND u.spent_block_height IS NOT NULL
+             ORDER BY u.spent_block_height DESC LIMIT 1",
+            placeholders
+        );
+        let mut query = sqlx::query_as::<_, (i64, String, Option<i64>)>(&spent_sql).bind(chain_id);
         for key in address_keys {
             query = query.bind(key);
         }

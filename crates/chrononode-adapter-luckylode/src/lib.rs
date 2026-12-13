@@ -262,6 +262,69 @@ struct LlRpcScriptPubKey {
     hex: Option<String>,
 }
 
+/// Kinds of Lucky Lode address ChronoNode can judge for dormancy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchableAddress {
+    /// Pay-to-public-key-hash: `L…` on mainnet/regtest, `m…`/`n…` on testnet.
+    PubKeyHash,
+    /// Pay-to-script-hash: `M…` on mainnet/regtest, `2…` on testnet.
+    ScriptHash,
+}
+
+// Version bytes from the node's chainparams (luckyhash branch).
+const MAIN_PUBKEY_ADDRESS: u8 = 48;
+const MAIN_SCRIPT_ADDRESS: u8 = 50;
+const TEST_PUBKEY_ADDRESS: u8 = 111;
+const TEST_SCRIPT_ADDRESS: u8 = 196;
+const IDENTITY_ADDRESS: u8 = 102;
+const INDEX_ADDRESS: u8 = 137;
+const QUANTUM_ADDRESS: u8 = 58;
+
+/// Checks that `address` is a transparent Lucky Lode address whose spends
+/// and receipts show up on chain, so a quiet history really means dormant.
+///
+/// Shielded (Sapling/Sprout) addresses are refused: their transfers are not
+/// visible, so silence proves nothing. Identity, index and quantum-ID
+/// addresses are refused for now: an identity can change hands through an
+/// identity update rather than a spend, which this check does not model.
+pub fn classify_watch_address(address: &str) -> std::result::Result<WatchableAddress, String> {
+    let address = address.trim();
+    let lower = address.to_ascii_lowercase();
+    if lower.starts_with("zs1")
+        || lower.starts_with("ztestsapling1")
+        || lower.starts_with("zregtestsapling1")
+        || lower.starts_with("zc")
+        || lower.starts_with("zt")
+    {
+        return Err(format!(
+            "{} is a shielded address; its transfers are private, so ChronoNode cannot show it is dormant",
+            address
+        ));
+    }
+    let payload = bs58::decode(address)
+        .with_check(None)
+        .into_vec()
+        .map_err(|e| format!("{} is not a valid Lucky Lode address: {}", address, e))?;
+    if payload.len() != 21 {
+        return Err(format!(
+            "{} is not a valid Lucky Lode address: expected a 20-byte hash",
+            address
+        ));
+    }
+    match payload[0] {
+        MAIN_PUBKEY_ADDRESS | TEST_PUBKEY_ADDRESS => Ok(WatchableAddress::PubKeyHash),
+        MAIN_SCRIPT_ADDRESS | TEST_SCRIPT_ADDRESS => Ok(WatchableAddress::ScriptHash),
+        IDENTITY_ADDRESS | INDEX_ADDRESS | QUANTUM_ADDRESS => Err(format!(
+            "{} is an identity, index or quantum-ID address; only transparent L/M (mainnet) or m/n/2 (testnet) addresses can be watched for dormancy",
+            address
+        )),
+        other => Err(format!(
+            "{} has version byte {}, which is not a Lucky Lode transparent address",
+            address, other
+        )),
+    }
+}
+
 pub struct LuckyLodeAdapter {
     chain_id: String,
     client: reqwest::Client,
@@ -779,6 +842,54 @@ pub fn init() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn encode(version: u8) -> String {
+        let mut payload = vec![version];
+        payload.extend_from_slice(&[0x11u8; 20]);
+        bs58::encode(payload).with_check().into_string()
+    }
+
+    #[test]
+    fn watch_address_accepts_transparent_kinds() {
+        let main_pkh = encode(48);
+        assert!(main_pkh.starts_with('L'), "{}", main_pkh);
+        assert_eq!(
+            classify_watch_address(&main_pkh).unwrap(),
+            WatchableAddress::PubKeyHash
+        );
+        let main_p2sh = encode(50);
+        assert!(main_p2sh.starts_with('M'), "{}", main_p2sh);
+        assert_eq!(
+            classify_watch_address(&main_p2sh).unwrap(),
+            WatchableAddress::ScriptHash
+        );
+        let test_pkh = encode(111);
+        assert!(test_pkh.starts_with('m') || test_pkh.starts_with('n'));
+        assert_eq!(
+            classify_watch_address(&test_pkh).unwrap(),
+            WatchableAddress::PubKeyHash
+        );
+        assert_eq!(
+            classify_watch_address(&encode(196)).unwrap(),
+            WatchableAddress::ScriptHash
+        );
+    }
+
+    #[test]
+    fn watch_address_refuses_shielded_identity_and_bad_input() {
+        assert!(classify_watch_address("zs1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq").is_err());
+        assert!(classify_watch_address("ztestsapling1qqqqqqqqqqqqqqqq").is_err());
+        let identity = encode(102);
+        assert!(identity.starts_with('i'), "{}", identity);
+        assert!(classify_watch_address(&identity).is_err());
+        assert!(classify_watch_address(&encode(58)).is_err());
+        assert!(classify_watch_address(&encode(60)).is_err()); // Verus R-address
+        let mut corrupted = encode(48);
+        corrupted.pop();
+        corrupted.push('2');
+        assert!(classify_watch_address(&corrupted).is_err());
+        assert!(classify_watch_address("RAddrFinder").is_err());
+    }
 
     fn fixture_block() -> LlRpcBlock {
         serde_json::from_value(serde_json::json!({

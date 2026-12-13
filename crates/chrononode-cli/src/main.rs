@@ -763,14 +763,12 @@ async fn cmd_prove_zkvm(
     for height in dormant_since_block..=current_block {
         let block = pipeline.get_block_by_height(chain, height).await?;
         #[cfg(feature = "zkvm")]
-        let transactions = block
-            .transactions
-            .iter()
-            .map(|tx| chrononode_core::zkvm::TxSummary {
-                sender: chrononode_core::zkvm::bytes_to_address(chain, &tx.sender),
-                recipient: chrononode_core::zkvm::bytes_to_address(chain, &tx.recipient),
-            })
-            .collect();
+        let transactions = chrononode_cli::proof_inputs::block_tx_summaries(
+            pipeline.index.as_ref(),
+            chain,
+            &block.transactions,
+        )
+        .await?;
         #[cfg(not(feature = "zkvm"))]
         let transactions: Vec<()> = Vec::new();
         #[cfg(feature = "zkvm")]
@@ -974,6 +972,7 @@ async fn cmd_watch_add(
     label: Option<&str>,
     evm_wallet: Option<&str>,
 ) -> anyhow::Result<()> {
+    check_watchable(chain, address)?;
     let db_path = index_path_for(chain);
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1030,6 +1029,22 @@ async fn cmd_watch_list(chain: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Refuse addresses whose dormancy ChronoNode cannot judge on this chain
+/// (for Lucky Lode: shielded, identity and malformed addresses).
+fn check_watchable(chain: &str, address: &str) -> anyhow::Result<()> {
+    if chain.eq_ignore_ascii_case("luckylode") {
+        chrononode_adapter_luckylode::classify_watch_address(address)
+            .map_err(|e| anyhow::anyhow!(e))?;
+    }
+    Ok(())
+}
+
+/// Chains whose wallet activity comes only from ChronoNode's own archive
+/// (no provider evidence API): dormancy needs that archive.
+fn requires_archive_for_dormancy(chain: &str) -> bool {
+    chain.eq_ignore_ascii_case("luckylode")
+}
+
 async fn cmd_dormancy_scan(chain: &str, current_height: Option<u64>) -> anyhow::Result<()> {
     let db_path = index_path_for(chain);
     let kind = configured_index_kind();
@@ -1043,6 +1058,27 @@ async fn cmd_dormancy_scan(chain: &str, current_height: Option<u64>) -> anyhow::
         let adapter = registry::create(&adapter_name, adapter_config)
             .map_err(|e| anyhow::anyhow!("{}", e))?;
         adapter.latest_height().await?
+    };
+    // Activity is read from the local index, so dormancy can only be judged
+    // up to the last archived block. Judging against a newer chain tip
+    // would count unindexed recent blocks as quiet.
+    let height = match index.get_latest_archived_height(chain).await? {
+        Some(archived) if archived < height => {
+            tracing::warn!(
+                "{} archive is at block {} behind the requested height {}; scanning to {}",
+                chain,
+                archived,
+                height,
+                archived
+            );
+            archived
+        }
+        Some(_) => height,
+        None if requires_archive_for_dormancy(chain) => anyhow::bail!(
+            "no archived blocks for {}; run ingest before scanning for dormancy",
+            chain
+        ),
+        None => height,
     };
 
     let config = load_config();
@@ -1204,6 +1240,7 @@ async fn cmd_watch_import(chain: &str, file: &str) -> anyhow::Result<()> {
             Some((addr, lbl)) => (addr.trim(), Some(lbl.trim())),
             None => (line, None),
         };
+        check_watchable(chain, address)?;
         index
             .add_watched_address(chain, address, 0, label, None)
             .await?;

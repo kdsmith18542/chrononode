@@ -4,6 +4,8 @@ sp1_zkvm::entrypoint!(main);
 use serde::{Deserialize, Serialize};
 
 // Shared with the host (chrononode-core) so the encoding is tested off the zkVM.
+#[path = "../../chrononode-core/src/dormancy_window.rs"]
+mod dormancy_window;
 #[path = "../../chrononode-core/src/public_values.rs"]
 mod public_values;
 
@@ -127,22 +129,23 @@ pub fn main() {
         }
     }
 
-    // Verify no activity from the target address
-    for block in &input.blocks {
-        for tx in &block.transactions {
-            // Check that the watched address is neither sender nor receiver of any transaction
-            assert!(
-                tx.sender != input.address,
-                "Outbound transaction found at block {}",
-                block.height
-            );
-            assert!(
-                tx.recipient != input.address,
-                "Inbound transaction found at block {}",
-                block.height
-            );
-        }
-    }
+    // Verify no activity from the target address after the block the window
+    // starts from (that block holds the wallet's last activity by definition).
+    let activity = dormancy_window::first_activity_after(
+        &input.address,
+        input.dormant_since_block,
+        input.blocks.iter().flat_map(|block| {
+            block
+                .transactions
+                .iter()
+                .map(move |tx| (block.height, tx.sender.as_str(), tx.recipient.as_str()))
+        }),
+    );
+    assert!(
+        activity.is_none(),
+        "Wallet activity found at block {}",
+        activity.unwrap_or(0)
+    );
 
     // Commit the claim as one ABI-encoded blob, exactly what the Resurgence hub's
     // SP1DormancyVerifier.expectedPublicValues produces:
