@@ -58,13 +58,13 @@ pub struct DormancyConfig {
     /// Default threshold in blocks before an address is considered dormant
     #[serde(default = "default_dormancy_threshold")]
     pub default_threshold_blocks: u64,
-    /// Per-chain override thresholds, e.g.  {"bitcoin": 26280, "dogecoin": 2103840}
+    /// Per-chain override thresholds, e.g.  {"bitcoin": 262800, "dogecoin": 2103840}
     #[serde(default)]
     pub chain_thresholds: HashMap<String, u64>,
 }
 
 fn default_dormancy_threshold() -> u64 {
-    26280 // ~5 years at 10-min blocks (BTC default)
+    262800 // ~5 years at 10-min blocks (BTC default)
 }
 
 impl Default for DormancyConfig {

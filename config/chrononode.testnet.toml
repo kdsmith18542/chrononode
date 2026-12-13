@@ -55,10 +55,10 @@ api_url = "https://api.blockcypher.com"
 
 [dormancy]
 # ~5 years at 10-min Bitcoin blocks; adjust per-chain below
-default_threshold_blocks = 26280
+default_threshold_blocks = 262800
 
 [dormancy.chain_thresholds]
-bitcoin-light = 26280
+bitcoin = 262800
 dogecoin = 2103840   # ~4 years at ~1-min blocks
 
 [attestation]

@@ -25,8 +25,9 @@ Environment=CHRONONODE_STORAGE_BACKEND=local_fs
 # Environment=CHRONONODE_PINATA_JWT=your_jwt_here
 
 # For light adapter mode (no full node needed):
-# For Bitcoin use: [adapters.bitcoin] mode = "light" in /etc/chrononode/config.toml
-# For Dogecoin: simply use --chain dogecoin
+# Bitcoin: use --chain bitcoin (it maps to the bitcoin-light adapter); provider
+# settings live in [adapters.bitcoin-light] in config.toml.
+# Dogecoin: use --chain dogecoin; settings live in [adapters.dogecoin].
 
 # Hardening
 NoNewPrivileges=true

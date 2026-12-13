@@ -16,7 +16,7 @@ Non-templated units (single chain, e.g. `baals`):
 Example chain IDs (luckylode-first; baals on hold):
 - `luckylode`
 - `mock`
-- `bitcoin-light`
+- `bitcoin` (maps to the bitcoin-light Esplora adapter)
 - `dogecoin`
 - `baals` (on hold)
 
@@ -28,7 +28,7 @@ Example chain IDs (luckylode-first; baals on hold):
 4. BaaLS signing key at `/etc/chrononode/baals.key` (32 bytes raw ed25519 seed)
 5. Watch lists imported:
    ```bash
-   chrononode-cli watch import --chain bitcoin-light --file config/watchlist-bitcoin.txt
+   chrononode-cli watch import --chain bitcoin --file config/watchlist-bitcoin.txt
    chrononode-cli watch import --chain dogecoin --file config/watchlist-dogecoin.txt
    ```
 6. Optional DOGE API token for higher BlockCypher limits:
@@ -69,15 +69,15 @@ sudo systemctl daemon-reload
 
 # Enable (luckylode-first; baals on hold)
 sudo systemctl enable --now chrononode-ingest@luckylode.service
-sudo systemctl enable --now chrononode-ingest@bitcoin-light.service
+sudo systemctl enable --now chrononode-ingest@bitcoin.service
 sudo systemctl enable --now chrononode-ingest@dogecoin.service
 sudo systemctl enable --now chrononode-api@luckylode.service
-sudo systemctl enable --now chrononode-api@bitcoin-light.service
+sudo systemctl enable --now chrononode-api@bitcoin.service
 sudo systemctl enable --now chrononode-anchor@luckylode.timer
-sudo systemctl enable --now chrononode-anchor@bitcoin-light.timer
+sudo systemctl enable --now chrononode-anchor@bitcoin.timer
 sudo systemctl enable --now chrononode-anchor@dogecoin.timer
 sudo systemctl enable --now chrononode-dormancy-scan@luckylode.timer
-sudo systemctl enable --now chrononode-dormancy-scan@bitcoin-light.timer
+sudo systemctl enable --now chrononode-dormancy-scan@bitcoin.timer
 sudo systemctl enable --now chrononode-dormancy-scan@dogecoin.timer
 ```
 
@@ -85,15 +85,15 @@ sudo systemctl enable --now chrononode-dormancy-scan@dogecoin.timer
 
 ```bash
 sudo systemctl status chrononode-ingest@baals.service
-sudo systemctl status chrononode-ingest@bitcoin-light.service
+sudo systemctl status chrononode-ingest@bitcoin.service
 sudo systemctl status chrononode-ingest@dogecoin.service
 sudo systemctl status chrononode-api@baals.service
-sudo systemctl status chrononode-anchor@bitcoin-light.timer
-sudo systemctl status chrononode-dormancy-scan@bitcoin-light.timer
+sudo systemctl status chrononode-anchor@bitcoin.timer
+sudo systemctl status chrononode-dormancy-scan@bitcoin.timer
 sudo journalctl -u chrononode-ingest@baals.service -f
 sudo journalctl -u chrononode-api@baals.service -f
-sudo journalctl -u chrononode-anchor@bitcoin-light.service -f
-sudo journalctl -u chrononode-dormancy-scan@bitcoin-light.service -f
+sudo journalctl -u chrononode-anchor@bitcoin.service -f
+sudo journalctl -u chrononode-dormancy-scan@bitcoin.service -f
 ```
 
 ## Data paths

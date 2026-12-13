@@ -123,13 +123,13 @@ rpc_url = "http://127.0.0.1:18888"
 # --- Dormancy Detection (Phase 3) ---
 [dormancy]
 # Default threshold in blocks before an address is considered dormant
-# 26280 blocks ≈ 5 years for Bitcoin (10-min blocks)
-default_threshold_blocks = 26280
+# 262800 blocks ≈ 5 years for Bitcoin (10-min blocks)
+default_threshold_blocks = 262800
 
 # Per-chain overrides (luckylode-first; baals on hold)
 [dormancy.chain_thresholds]
-# luckylode = 26280
-# bitcoin-light = 26280
+# luckylode = 262800
+# bitcoin = 262800
 # dogecoin = 2103840  # ~4 years (1-min blocks)
 
 # --- Attestation Submission (Phase 4) ---

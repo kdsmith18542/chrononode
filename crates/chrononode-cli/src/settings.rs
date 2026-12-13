@@ -166,7 +166,7 @@ mod tests {
         assert_eq!(config.storage.backend.as_deref(), Some("local_fs"));
         assert!(config.metrics.enabled);
         assert_eq!(config.logging.level.as_deref(), Some("info"));
-        assert_eq!(config.dormancy.default_threshold_blocks, 26280);
+        assert_eq!(config.dormancy.default_threshold_blocks, 262800);
         assert!(config.attestation.auto_submit);
         assert_eq!(config.repair.policy, chrononode_core::RepairPolicy::Refetch);
         assert_eq!(config.pruning.mode, chrononode_core::PruningMode::None);
