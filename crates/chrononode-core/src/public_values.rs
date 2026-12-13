@@ -153,4 +153,39 @@ mod tests {
     fn rejects_missing_recipient() {
         assert!(encode_dormancy_public_values("bitcoin", "addr", 1, 2, 1, "").is_err());
     }
+
+    /// Shared golden vector with Resurgence-Protocol `test/ZkPublicValuesVector.test.js`.
+    /// SP1DormancyVerifier rejects a claim unless keccak256(public values) equals the hash of
+    /// `expectedPublicValues(...)`, so both repos pin the same bytes and hash. If either side
+    /// changes, update both together.
+    #[test]
+    fn matches_resurgence_golden_vector() {
+        use sha3::{Digest, Keccak256};
+
+        let encoded = encode_dormancy_public_values(
+            "bitcoin",
+            "bc1qexamplewallettest000000000000000000000",
+            800_000,
+            850_000,
+            144,
+            "0x1234567890AbcdEF1234567890aBcdef12345678",
+        )
+        .unwrap();
+
+        assert_eq!(encoded.len(), 288);
+        // Second head word: offset of the dynamic wallet string.
+        assert_eq!(
+            hex::encode(&encoded[32..64]),
+            "00000000000000000000000000000000000000000000000000000000000000c0"
+        );
+        // Sixth head word: the reward recipient, so the proof covers it.
+        assert_eq!(
+            hex::encode(&encoded[160..192]),
+            "0000000000000000000000001234567890abcdef1234567890abcdef12345678"
+        );
+        assert_eq!(
+            hex::encode(Keccak256::digest(&encoded)),
+            "ac0bd894506a94d562fba4477a741743be5750f0a7cefee7b5be30124a68ca00"
+        );
+    }
 }
