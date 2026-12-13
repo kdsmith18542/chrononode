@@ -62,16 +62,16 @@ bitcoin-light = 26280
 dogecoin = 2103840   # ~4 years at ~1-min blocks
 
 [attestation]
-baals_api_url = "http://localhost:18080"
+# The Resurgence claim pipeline submits through BaaLS (LegacyClaimRegistry).
+# Do not point this at RewardDistributor.submitDormancyProof: that path is deactivated.
+baals_api_url = "http://127.0.0.1:18080"
 baals_key_path = "/etc/chrononode/baals.key"
 auto_submit = true
 
-# Resurgence Protocol — Arbitrum Sepolia
-evm_rpc_url = "https://sepolia-rollup.arbitrum.io/rpc"
-evm_contract_address = "0xCDfd46512dA68e2eD555D1d0Ac09aB1Acf38f2Ed"
-evm_chain_id = 421614
-evm_gas_limit = 1000000
-
-# evm_private_key is loaded from /etc/chrononode/evm.key (see systemd EnvironmentFile)
-# Do NOT set it here — use the EnvironmentFile approach below.
-# The service reads CHRONONODE_EVM_PRIVATE_KEY from environment.
+# Resurgence Protocol — current Arbitrum Sepolia claims (2026-12-13)
+# ChronoNode posts signed DormancyProofs to BaaLS; BaaLS EVMSubmitter writes the claim to:
+#   LegacyClaimRegistry  0x6fa40E3c126cF2D4d10a4ce46c9093378539303E
+#   SP1DormancyVerifier  0x481c3b5bAED0706948f0dF3331ac28681Ab93C6F
+# The old RewardDistributor.submitDormancyProof path is deactivated, so direct EVM
+# submission is deliberately omitted here (BaaLS owns the EVM key and submission state).
+# The BaaLS EVM signer is a dedicated key, rotated 2026-12-13; never put it in this file.
