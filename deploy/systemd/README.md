@@ -31,6 +31,17 @@ Example chain IDs (luckylode-first; baals on hold):
    chrononode-cli watch import --chain bitcoin --file config/watchlist-bitcoin.txt
    chrononode-cli watch import --chain dogecoin --file config/watchlist-dogecoin.txt
    ```
+   When the archive starts near the tip instead of genesis, backfill the last
+   activity for each watched address so the first dormancy scan is meaningful:
+   ```bash
+   python3 scripts/seed_watch_activity.py \
+     --db /var/lib/chrononode/data/bitcoin/index.db --chain bitcoin
+   python3 scripts/seed_watch_activity.py \
+     --db /var/lib/chrononode/data/dogecoin/index.db --chain dogecoin
+   ```
+   The script writes the same `address_activity` row as the ingest pipeline,
+   keeps the newest height, and is safe to re-run. It is a provider-assisted
+   backfill, not a substitute for the archive.
 6. Optional DOGE API token for higher BlockCypher limits:
    ```bash
    echo 'CHRONONODE_DOGE_API_TOKEN=replace-with-token' | sudo tee -a /etc/chrononode/evm.env
