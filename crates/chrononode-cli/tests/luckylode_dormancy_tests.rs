@@ -6,7 +6,6 @@
 use std::sync::Arc;
 
 use chrononode_cli::index::sqlite::{ArchivedBlockInsert, SqliteIndex};
-use chrononode_cli::index::IndexBackend;
 use chrononode_core::ChronoTx;
 use tempfile::TempDir;
 

@@ -76,7 +76,7 @@ pub fn encode_dormancy_public_values(
 
     // Six head words; the string is dynamic, so its head word is the offset to its tail.
     const HEAD_WORDS: u64 = 6;
-    let padded_len = (wallet.len() + 31) / 32 * 32;
+    let padded_len = wallet.len().div_ceil(32) * 32;
     let mut out = Vec::with_capacity(32 * 7 + padded_len);
 
     out.extend_from_slice(&chain);

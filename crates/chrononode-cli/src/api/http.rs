@@ -1197,7 +1197,9 @@ async fn get_sp1_proof(
             ));
         }
         if mock {
-            tracing::warn!("serving MOCK SP1 dormancy proof (explicit server opt-in; not a real proof)");
+            tracing::warn!(
+                "serving MOCK SP1 dormancy proof (explicit server opt-in; not a real proof)"
+            );
         }
 
         let (zk_proof, public_inputs) = if mock {

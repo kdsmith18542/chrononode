@@ -1857,7 +1857,10 @@ async fn cmd_merge_verify(
                 let mut against_ok = false;
                 let against_detail: String;
                 if child_height > 0 {
-                    match pipeline.get_block_by_height(child_chain, child_height).await {
+                    match pipeline
+                        .get_block_by_height(child_chain, child_height)
+                        .await
+                    {
                         Ok(child_block) => {
                             against_ok = adapter
                                 .verify_against_block(&child_block, &info)
