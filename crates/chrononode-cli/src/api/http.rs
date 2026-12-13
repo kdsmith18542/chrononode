@@ -1043,10 +1043,11 @@ async fn get_dormancy_proof(
         signer_pubkey: None,
         signature: None,
         evm_wallet: query.evm_wallet,
+        claim_type: 5,
         proof_type: "ed25519".to_string(),
         zk_proof: None,
         public_inputs: None,
-        confidence_tier: 1,
+        confidence_tier: 2,
     };
     proof.sign(&keypair);
 
@@ -1224,6 +1225,7 @@ async fn get_sp1_proof(
             signer_pubkey: None,
             signature: None,
             evm_wallet: Some(recipient),
+            claim_type: 8,
             proof_type: "sp1_groth16".to_string(),
             zk_proof: Some(zk_proof),
             public_inputs: Some(public_inputs),
@@ -1377,10 +1379,11 @@ async fn submit_attestation(
         signer_pubkey: None,
         signature: None,
         evm_wallet: req.evm_wallet,
+        claim_type: 5,
         proof_type: "ed25519".to_string(),
         zk_proof: None,
         public_inputs: None,
-        confidence_tier: 1,
+        confidence_tier: 2,
     };
 
     match submitter

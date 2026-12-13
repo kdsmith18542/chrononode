@@ -147,6 +147,7 @@ mod sp1_dormancy_tests {
             signer_pubkey: None,
             signature: None,
             evm_wallet: Some("0x201624cBa366250D08bCdA95e6eF64151687A447".to_string()),
+            claim_type: 8,
             proof_type: "sp1_groth16".to_string(),
             zk_proof: Some("deadbeef".to_string()), // Placeholder hex
             public_inputs: Some("cafebabe".to_string()), // Placeholder hex

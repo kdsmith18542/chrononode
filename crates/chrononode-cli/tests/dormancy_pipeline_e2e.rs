@@ -186,6 +186,7 @@ async fn run_dormancy_loop(
         signer_pubkey: None,
         signature: None,
         evm_wallet: None,
+        claim_type: 0,
         proof_type: "ed25519".to_string(),
         zk_proof: None,
         public_inputs: None,

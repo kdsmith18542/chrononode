@@ -37,6 +37,10 @@ pub struct DormancyProof {
     pub signer_pubkey: Option<String>,
     pub signature: Option<String>,
     pub evm_wallet: Option<String>,
+    /// Legacy claim type index (matches LegacyClaimType in Resurgence). The
+    /// scan path uses 5 (PublicRpcEvidenceProof); zk proofs use 8.
+    #[serde(default)]
+    pub claim_type: u8,
     #[serde(default = "default_proof_type")]
     pub proof_type: String, // "ed25519" or "sp1_groth16"
     pub zk_proof: Option<String>,      // Hex-encoded SP1 Groth16 proof
