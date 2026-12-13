@@ -28,3 +28,5 @@ pub use proof::MerkleLeaf;
 pub use signing::{verify_signature, OperatorKeypair};
 
 pub type Result<T> = std::result::Result<T, CoreError>;
+
+pub mod sp1_public_values;

@@ -72,6 +72,11 @@ pub enum Commands {
         #[arg(long)]
         address: Option<String>,
 
+        /// EVM address that will receive the RESURGE reward (required for zkVM proof).
+        /// It is committed into the proof so the hub can bind the payout to it.
+        #[arg(long)]
+        evm_wallet: Option<String>,
+
         /// Generate mock proof (fast execution, no cryptography)
         #[arg(long, default_value_t = false)]
         mock: bool,

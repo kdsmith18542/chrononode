@@ -67,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
             out,
             zkvm,
             address,
+            evm_wallet,
             mock,
         } => {
             if let Some(zkvm_type) = zkvm {
@@ -78,7 +79,12 @@ async fn main() -> anyhow::Result<()> {
                 }
                 let addr = address
                     .ok_or_else(|| anyhow::anyhow!("--address is required for zkVM proof mode"))?;
-                cmd_prove_zkvm(&chain, &addr, mock, out.as_deref()).await?
+                let evm_wallet = evm_wallet.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--evm-wallet is required for zkVM proof mode: the hub binds the reward recipient to the proof"
+                    )
+                })?;
+                cmd_prove_zkvm(&chain, &addr, &evm_wallet, mock, out.as_deref()).await?
             } else {
                 let h = height
                     .ok_or_else(|| anyhow::anyhow!("--height is required for Merkle proof mode"))?;
@@ -707,6 +713,7 @@ async fn cmd_prove(chain: &str, height: u64, out: Option<&str>) -> anyhow::Resul
 async fn cmd_prove_zkvm(
     chain: &str,
     address: &str,
+    evm_wallet: &str,
     mock: bool,
     out: Option<&str>,
 ) -> anyhow::Result<()> {
@@ -787,6 +794,7 @@ async fn cmd_prove_zkvm(
             aux_root_hex: String::new(),
             tree_size: 0,
             commitment_hex: String::new(),
+            evm_wallet: Some(evm_wallet.to_string()),
         };
 
         let (zk_proof, public_inputs) = if mock {
@@ -807,7 +815,7 @@ async fn cmd_prove_zkvm(
             threshold_blocks,
             signer_pubkey: None,
             signature: None,
-            evm_wallet: None,
+            evm_wallet: Some(evm_wallet.to_string()),
             proof_type: "sp1_groth16".to_string(),
             zk_proof: Some(zk_proof),
             public_inputs: Some(public_inputs),

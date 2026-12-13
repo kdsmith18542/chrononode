@@ -37,6 +37,9 @@ pub struct GuestInput {
     pub tree_size: u32,
     #[serde(default)]
     pub commitment_hex: String,
+    /// EVM address that receives the reward; committed into the SP1 public values.
+    #[serde(default)]
+    pub evm_wallet: Option<String>,
 }
 
 /// Helper function to convert raw byte representation of sender/recipient addresses to hex or UTF8 string.
