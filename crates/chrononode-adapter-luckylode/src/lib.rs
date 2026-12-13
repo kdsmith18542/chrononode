@@ -283,12 +283,26 @@ const QUANTUM_ADDRESS: u8 = 58;
 /// Checks that `address` is a transparent Lucky Lode address whose spends
 /// and receipts show up on chain, so a quiet history really means dormant.
 ///
-/// Shielded (Sapling/Sprout) addresses are refused: their transfers are not
-/// visible, so silence proves nothing. Identity, index and quantum-ID
-/// addresses are refused for now: an identity can change hands through an
-/// identity update rather than a spend, which this check does not model.
+/// Only transparent L/M (mainnet/regtest) and m/n/2 (testnet) addresses are
+/// accepted. Everything else is refused:
+///
+/// - Shielded (Sapling/Sprout) addresses: their transfers are not visible,
+///   so silence proves nothing.
+/// - Identity (`i…`, LuckyID / Luckynode) addresses and friendly names
+///   (`name@`): control of an identity, and of coins held by it, can move
+///   through an identity update (new primary addresses, revoke/recover)
+///   without any spend, so a quiet spend history does not show the coins
+///   are abandoned. Luckynode draw winnings are paid to the identity's
+///   primary address, which is a normal L/M address and can be watched.
+/// - Index and quantum-ID addresses: not ordinary coin holders.
 pub fn classify_watch_address(address: &str) -> std::result::Result<WatchableAddress, String> {
     let address = address.trim();
+    if address.contains('@') {
+        return Err(format!(
+            "{} is a LuckyID identity name; identities can change hands through an identity update without a spend, so only transparent L/M (mainnet) or m/n/2 (testnet) addresses can be watched for dormancy",
+            address
+        ));
+    }
     let lower = address.to_ascii_lowercase();
     if lower.starts_with("zs1")
         || lower.starts_with("ztestsapling1")
@@ -314,8 +328,12 @@ pub fn classify_watch_address(address: &str) -> std::result::Result<WatchableAdd
     match payload[0] {
         MAIN_PUBKEY_ADDRESS | TEST_PUBKEY_ADDRESS => Ok(WatchableAddress::PubKeyHash),
         MAIN_SCRIPT_ADDRESS | TEST_SCRIPT_ADDRESS => Ok(WatchableAddress::ScriptHash),
-        IDENTITY_ADDRESS | INDEX_ADDRESS | QUANTUM_ADDRESS => Err(format!(
-            "{} is an identity, index or quantum-ID address; only transparent L/M (mainnet) or m/n/2 (testnet) addresses can be watched for dormancy",
+        IDENTITY_ADDRESS => Err(format!(
+            "{} is a LuckyID identity address; identities can change hands through an identity update without a spend, so only transparent L/M (mainnet) or m/n/2 (testnet) addresses can be watched for dormancy",
+            address
+        )),
+        INDEX_ADDRESS | QUANTUM_ADDRESS => Err(format!(
+            "{} is an index or quantum-ID address; only transparent L/M (mainnet) or m/n/2 (testnet) addresses can be watched for dormancy",
             address
         )),
         other => Err(format!(
@@ -889,6 +907,39 @@ mod tests {
         corrupted.push('2');
         assert!(classify_watch_address(&corrupted).is_err());
         assert!(classify_watch_address("RAddrFinder").is_err());
+    }
+
+    #[test]
+    fn watch_address_refuses_identity_on_every_network() {
+        // Mainnet, testnet and regtest all use version byte 102 for
+        // identities (LuckyLode-node chainparams), so one check covers all.
+        for hash_byte in [0x00u8, 0x11, 0x7f, 0xff] {
+            let mut payload = vec![IDENTITY_ADDRESS];
+            payload.extend_from_slice(&[hash_byte; 20]);
+            let id = bs58::encode(payload).with_check().into_string();
+            assert!(id.starts_with('i'), "{}", id);
+            let err = classify_watch_address(&id).unwrap_err();
+            assert!(err.contains("identity"), "{}", err);
+            assert!(err.contains("L/M"), "{}", err);
+            // Surrounding whitespace must not let one through.
+            assert!(classify_watch_address(&format!("  {}\n", id)).is_err());
+        }
+    }
+
+    #[test]
+    fn watch_address_refuses_identity_names() {
+        for name in ["alice@", "luckynode.ln-01@", "ln-7@LuckyLode", "bob@"] {
+            let err = classify_watch_address(name).unwrap_err();
+            assert!(err.contains("identity"), "{}: {}", name, err);
+        }
+    }
+
+    #[test]
+    fn watch_address_refuses_index_and_quantum() {
+        for version in [INDEX_ADDRESS, QUANTUM_ADDRESS] {
+            let err = classify_watch_address(&encode(version)).unwrap_err();
+            assert!(err.contains("index or quantum-ID"), "{}", err);
+        }
     }
 
     fn fixture_block() -> LlRpcBlock {

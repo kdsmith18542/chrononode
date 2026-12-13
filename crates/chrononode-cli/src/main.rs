@@ -1107,8 +1107,21 @@ async fn cmd_dormancy_scan(chain: &str, current_height: Option<u64>) -> anyhow::
     let mut active_count = 0u64;
 
     for (addr, _added_at, _label, evm_wallet) in &watched {
-        let last_seen = index.get_last_seen(chain, addr).await?;
         let is_currently_dormant = index.get_dormancy_status(chain, addr).await?.is_some();
+
+        // Rows added before the watch-list check existed (or written to the
+        // index directly) may hold addresses whose dormancy cannot be judged,
+        // such as Lucky Lode identity addresses. Never mark them dormant, and
+        // drop any dormancy record they already have so no proof is issued.
+        if let Err(e) = check_watchable(chain, addr) {
+            tracing::warn!("Skipping watched address {} on {}: {}", addr, chain, e);
+            if is_currently_dormant {
+                index.clear_dormant(chain, addr).await?;
+            }
+            continue;
+        }
+
+        let last_seen = index.get_last_seen(chain, addr).await?;
 
         let (newly_dormant, dormant_since) = match last_seen {
             Some((last_height, _)) => {
@@ -2222,5 +2235,22 @@ display_name = "Reloaded Version"
         assert_eq!(attestations[0].2, Some("integration_tx_abc".to_string()));
 
         mock.assert_async().await;
+    }
+
+    #[test]
+    fn check_watchable_refuses_luckylode_identities_only() {
+        let mut payload = vec![102u8];
+        payload.extend_from_slice(&[0x22u8; 20]);
+        let identity = bs58::encode(payload).with_check().into_string();
+        assert!(check_watchable("luckylode", &identity).is_err());
+        assert!(check_watchable("LuckyLode", "alice@").is_err());
+
+        let mut payload = vec![48u8];
+        payload.extend_from_slice(&[0x22u8; 20]);
+        let l_addr = bs58::encode(payload).with_check().into_string();
+        assert!(check_watchable("luckylode", &l_addr).is_ok());
+
+        // Other chains are not checked here.
+        assert!(check_watchable("bitcoin", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa").is_ok());
     }
 }
