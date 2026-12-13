@@ -2162,7 +2162,7 @@ display_name = "Reloaded Version"
         let submitter = BaalsSubmitter::new(&config);
         assert!(submitter.is_configured());
 
-        let current_height = 526_280u64;
+        let current_height = 800_000u64;
         let threshold = config.dormancy.threshold_for(chain);
 
         let watched = index.list_watched_addresses(chain).await.unwrap();
@@ -2207,11 +2207,11 @@ display_name = "Reloaded Version"
                             signer_pubkey: None,
                             signature: None,
                             evm_wallet: None,
-                            claim_type: 0,
+                            claim_type: 5,
                             proof_type: "ed25519".to_string(),
                             zk_proof: None,
                             public_inputs: None,
-                            confidence_tier: 1,
+                            confidence_tier: 2,
                         };
                         let result = submitter
                             .submit_dormancy_proof(&proof, index.as_ref())
