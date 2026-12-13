@@ -1,0 +1,4 @@
+program_id=0x003d5af2e972bdb7e28d92c17c1d1b45247b780c864de97a7074696605e91532
+elf_sha256=6b565669876c189135107eb147702fc9166574cd8dcd29f5803a725f7e21a3b6
+built=2026-12-13
+source=fix/sp1-public-values-recipient (merged PR #4)
