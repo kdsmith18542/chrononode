@@ -86,7 +86,7 @@ pub fn validate_checkpoint_signature_hex(signature: &str) -> std::result::Result
         .trim_start_matches("0x")
         .trim_start_matches("0X");
     if sig_hex.is_empty()
-        || sig_hex.len() % 2 != 0
+        || !sig_hex.len().is_multiple_of(2)
         || sig_hex.len() > 8192
         || !sig_hex.bytes().all(|b| b.is_ascii_hexdigit())
     {
