@@ -72,13 +72,29 @@ pub async fn request_signed_checkpoint_with(
             "BaaLS checkpoint response does not match the requested tip/coverage/root".to_string(),
         ));
     }
-    let sig_hex = signed.signature.trim_start_matches("0x");
-    if sig_hex.len() != 130 || hex::decode(sig_hex).map(|b| b.len()).unwrap_or(0) != 65 {
-        return Err(chrononode_core::CoreError::Adapter(
-            "BaaLS checkpoint signature is not a 65-byte hex string".to_string(),
-        ));
-    }
+    validate_checkpoint_signature_hex(&signed.signature).map_err(|e| {
+        chrononode_core::CoreError::Adapter(format!("BaaLS checkpoint signature {}", e))
+    })?;
     Ok(signed)
+}
+
+/// Accept a 65-byte EOA signature or a variable-length EIP-1271 contract/Safe signature blob
+/// (non-empty, even-length hex, at most 4096 bytes).
+pub fn validate_checkpoint_signature_hex(signature: &str) -> std::result::Result<(), String> {
+    let sig_hex = signature
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X");
+    if sig_hex.is_empty()
+        || sig_hex.len() % 2 != 0
+        || sig_hex.len() > 8192
+        || !sig_hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(
+            "must be non-empty hex up to 4096 bytes (65-byte EOA or EIP-1271 blob)".to_string(),
+        );
+    }
+    Ok(())
 }
 
 pub struct BaalsSubmitter {
@@ -490,5 +506,15 @@ mod tests {
         let recorded = index.list_attestations(&proof.chain_id).await.unwrap();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].3, "failed");
+    }
+
+    #[test]
+    fn checkpoint_signature_hex_accepts_eoa_and_eip1271_blobs() {
+        assert!(validate_checkpoint_signature_hex(&format!("0x{}", "11".repeat(65))).is_ok());
+        assert!(validate_checkpoint_signature_hex(&format!("0x{}", "11".repeat(130))).is_ok());
+        assert!(validate_checkpoint_signature_hex("0x").is_err());
+        assert!(validate_checkpoint_signature_hex("0x123").is_err());
+        assert!(validate_checkpoint_signature_hex(&format!("0x{}", "zz".repeat(65))).is_err());
+        assert!(validate_checkpoint_signature_hex(&format!("0x{}", "11".repeat(4097))).is_err());
     }
 }

@@ -54,7 +54,7 @@ pub struct DormancyProof {
     /// BaaLS-signed v2 activity checkpoint (only set for v2 proofs).
     #[serde(default)]
     pub checkpoint: Option<crate::dormancy_v2::ZkCheckpoint>,
-    /// 65-byte EIP-712 checkpoint signature (`0x`-prefixed hex), only for v2.
+    /// EIP-712 checkpoint signature (`0x`-prefixed hex): 65-byte EOA or EIP-1271 Safe blob, only for v2.
     #[serde(default)]
     pub checkpoint_signature: Option<String>,
     /// Canonical `keccak256(bytes(wallet))` for v2 proof JSON consumers.
