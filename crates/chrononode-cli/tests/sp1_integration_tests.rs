@@ -153,6 +153,13 @@ mod sp1_dormancy_tests {
             zk_proof_bincode: None,
             public_inputs: Some("cafebabe".to_string()), // Placeholder hex
             confidence_tier: 1,
+
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
 
         assert_eq!(proof.proof_type, "sp1_groth16");

@@ -19,6 +19,20 @@ use crate::smt::{
 
 pub const MAX_WALLET_BYTES: usize = 128;
 
+/// BaaLS-signed activity checkpoint, matching `SP1DormancyVerifierV2.ZkCheckpoint` and BaaLS
+/// `src/checkpoint.rs` field-for-field (snake_case JSON).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ZkCheckpoint {
+    pub source_chain_id: String,
+    pub tip_height: u64,
+    pub tip_hash: String,
+    pub indexed_from_height: u64,
+    pub indexed_height: u64,
+    pub activity_root: String,
+    pub checkpoint_time: u64,
+    pub nonce: u64,
+}
+
 /// Input committed to the v2 guest. JSON field names match the BaaLS/CLI builder.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct GuestInputV2 {

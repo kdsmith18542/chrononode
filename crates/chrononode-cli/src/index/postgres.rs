@@ -500,20 +500,38 @@ impl PostgresIndex {
                     extra.get("vout").and_then(|v| v.as_array()),
                 ) {
                     for (vout_idx, out_val) in vout.iter().enumerate() {
-                        let val_btc = out_val.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let amount = (val_btc * 100_000_000.0).round() as i64;
-                        let address = out_val.get("scriptPubKey").and_then(|s| {
-                            s.get("address")
-                                .and_then(|a| a.as_str())
-                                .map(|a| a.to_string())
-                                .or_else(|| {
-                                    s.get("addresses")
-                                        .and_then(|a| a.as_array())
-                                        .and_then(|a| a.first())
+                        // Esplora returns integer satoshis and scriptpubkey_address;
+                        // Core RPC returns BTC amounts and scriptPubKey.address(es).
+                        let amount = match out_val.get("value") {
+                            Some(v) if v.is_i64() || v.is_u64() => v.as_i64().unwrap_or(0),
+                            Some(v) if v.is_f64() => {
+                                (v.as_f64().unwrap_or(0.0) * 100_000_000.0).round() as i64
+                            }
+                            Some(v) if v.is_string() => v
+                                .as_str()
+                                .and_then(|s| s.parse::<f64>().ok())
+                                .map(|btc| (btc * 100_000_000.0).round() as i64)
+                                .unwrap_or(0),
+                            _ => 0,
+                        };
+                        let address = out_val
+                            .get("scriptpubkey_address")
+                            .and_then(|a| a.as_str())
+                            .map(|a| a.to_string())
+                            .or_else(|| {
+                                out_val.get("scriptPubKey").and_then(|s| {
+                                    s.get("address")
                                         .and_then(|a| a.as_str())
                                         .map(|a| a.to_string())
+                                        .or_else(|| {
+                                            s.get("addresses")
+                                                .and_then(|a| a.as_array())
+                                                .and_then(|a| a.first())
+                                                .and_then(|a| a.as_str())
+                                                .map(|a| a.to_string())
+                                        })
                                 })
-                        });
+                            });
                         sqlx::query(
                             "INSERT INTO utxos
                              (chain_id, tx_hash_hex, vout_index, address, amount, block_height, spent_block_height)

@@ -26,6 +26,7 @@ pub use config::{
     AttestationConfig, CoreConfig, DormancyConfig, PruningConfig, PruningMode, RepairPolicy,
 };
 pub use dormancy::{DormancyProof, DormancyStatus};
+pub use dormancy_v2::{GuestInputV2, ZkCheckpoint};
 pub use error::CoreError;
 pub use evidence::{DefaultChainEvidenceAdapter, TxLookupBackend};
 pub use merge::{MergeAdapter, TrellisMergeAdapter};

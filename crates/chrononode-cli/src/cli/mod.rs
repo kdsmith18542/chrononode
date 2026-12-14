@@ -79,6 +79,42 @@ pub enum Commands {
         /// Generate mock proof (fast execution, no cryptography)
         #[arg(long, default_value_t = false)]
         mock: bool,
+
+        /// Submit the signed proof to BaaLS `/api/v1/oracle/attest` after generating it
+        #[arg(long, default_value_t = false)]
+        submit: bool,
+
+        /// Override BaaLS API URL for checkpoint fetch/submission (default: config attestation.baals_api_url)
+        #[arg(long)]
+        baals_url: Option<String>,
+
+        /// Override dormancy threshold in blocks (default: config.dormancy)
+        #[arg(long)]
+        threshold_blocks: Option<u64>,
+    },
+
+    /// Build/advance the persistent v2 activity SMT index from archived blocks
+    #[command(name = "index-activity")]
+    IndexActivity {
+        /// Chain identifier
+        #[arg(long)]
+        chain: String,
+
+        /// First height to index (required for a new/reset index)
+        #[arg(long)]
+        from: Option<u64>,
+
+        /// Last height to index (default: latest archived height)
+        #[arg(long)]
+        to: Option<u64>,
+
+        /// Rebuild from provider blocks instead of archived copies (captures prevout addresses)
+        #[arg(long, default_value_t = false)]
+        refresh: bool,
+
+        /// Discard any existing index and rebuild from --from
+        #[arg(long, default_value_t = false)]
+        reset: bool,
     },
 
     /// Verify a proof file

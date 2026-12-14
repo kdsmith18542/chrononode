@@ -1,3 +1,4 @@
+pub mod activity_index_store;
 pub mod api;
 pub mod archive;
 pub mod archive_evidence;

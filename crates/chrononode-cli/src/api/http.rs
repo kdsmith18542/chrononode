@@ -1049,6 +1049,13 @@ async fn get_dormancy_proof(
         zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 2,
+
+        zk_proof_version: 0,
+        checkpoint: None,
+        checkpoint_signature: None,
+        source_address_hash: None,
+        proof_hash_v2: None,
+        activity_proof: None,
     };
     proof.sign(&keypair);
 
@@ -1232,6 +1239,13 @@ async fn get_sp1_proof(
             zk_proof_bincode: Some(zk_proof_bincode),
             public_inputs: Some(public_inputs),
             confidence_tier: 1,
+
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
 
         Ok(Json(DormancyProofResponse { proof }))
@@ -1387,6 +1401,13 @@ async fn submit_attestation(
         zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 2,
+
+        zk_proof_version: 0,
+        checkpoint: None,
+        checkpoint_signature: None,
+        source_address_hash: None,
+        proof_hash_v2: None,
+        activity_proof: None,
     };
 
     match submitter

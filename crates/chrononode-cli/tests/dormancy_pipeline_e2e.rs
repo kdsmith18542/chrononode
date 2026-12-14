@@ -192,6 +192,13 @@ async fn run_dormancy_loop(
         zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 0,
+
+        zk_proof_version: 0,
+        checkpoint: None,
+        checkpoint_signature: None,
+        source_address_hash: None,
+        proof_hash_v2: None,
+        activity_proof: None,
     };
     proof.sign(&keypair);
     assert!(proof.verify(), "signed dormancy proof must verify");

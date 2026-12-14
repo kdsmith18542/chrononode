@@ -32,7 +32,7 @@ async fn test_bitcoin_light_fetch_block_by_height() {
         "height": 100,
         "version": 1,
         "timestamp": 1234567890,
-        "tx_count": 2,
+        "tx_count": 1,
         "size": 1000,
         "weight": 4000,
         "merkle_root": "abcd",

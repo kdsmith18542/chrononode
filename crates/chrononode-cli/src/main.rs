@@ -1,7 +1,10 @@
 use chrononode_adapter_sdk::registry;
+use chrononode_cli::activity_index_store::{
+    advance_coverage, index_block_activity, StoredActivityIndex,
+};
 use chrononode_cli::api::http::{build_router, preload_artifact_registry, ApiState, RateLimiter};
 use chrononode_cli::archive::pipeline::ArchivePipeline;
-use chrononode_cli::attestation::BaalsSubmitter;
+use chrononode_cli::attestation::{request_signed_checkpoint, BaalsSubmitter, CheckpointRequest};
 use chrononode_cli::cli::{
     AddrEvidenceAction, CheckpointAction, Cli, Commands, ConfigAction, DormancyAction, MergeAction,
     QueryAction, WatchAction,
@@ -69,26 +72,54 @@ async fn main() -> anyhow::Result<()> {
             address,
             recipient,
             mock,
+            submit,
+            baals_url,
+            threshold_blocks,
         } => {
             if let Some(zkvm_type) = zkvm {
-                if zkvm_type != "sp1" {
-                    anyhow::bail!(
-                        "Unsupported zkVM type: {}. Only 'sp1' is supported.",
-                        zkvm_type
-                    );
-                }
                 let addr = address
                     .ok_or_else(|| anyhow::anyhow!("--address is required for zkVM proof mode"))?;
                 let recipient = recipient.ok_or_else(|| {
                     anyhow::anyhow!("--recipient is required for zkVM proof mode")
                 })?;
-                cmd_prove_zkvm(&chain, &addr, &recipient, mock, out.as_deref()).await?
+                match zkvm_type.as_str() {
+                    "sp1" => {
+                        if submit || baals_url.is_some() || threshold_blocks.is_some() {
+                            anyhow::bail!("--submit/--baals-url/--threshold-blocks are only valid with --zkvm sp1v2");
+                        }
+                        cmd_prove_zkvm(&chain, &addr, &recipient, mock, out.as_deref()).await?
+                    }
+                    "sp1v2" => {
+                        cmd_prove_zkvm_v2(
+                            &chain,
+                            &addr,
+                            &recipient,
+                            mock,
+                            submit,
+                            baals_url.as_deref(),
+                            threshold_blocks,
+                            out.as_deref(),
+                        )
+                        .await?
+                    }
+                    other => anyhow::bail!(
+                        "Unsupported zkVM type: {}. Supported: 'sp1' (v1) or 'sp1v2' (checkpoint/SMT).",
+                        other
+                    ),
+                }
             } else {
                 let h = height
                     .ok_or_else(|| anyhow::anyhow!("--height is required for Merkle proof mode"))?;
                 cmd_prove(&chain, h, out.as_deref()).await?
             }
         }
+        Commands::IndexActivity {
+            chain,
+            from,
+            to,
+            refresh,
+            reset,
+        } => cmd_index_activity(&chain, from, to, refresh, reset).await?,
         Commands::Verify { proof_file } => cmd_verify(&proof_file).await?,
         Commands::Repair { chain, height } => cmd_repair(&chain, height).await?,
         Commands::VerifyArchive { chain, from, to } => cmd_verify_archive(&chain, from, to).await?,
@@ -823,6 +854,13 @@ async fn cmd_prove_zkvm(
             zk_proof_bincode: Some(zk_proof_bincode),
             public_inputs: Some(public_inputs),
             confidence_tier: 1,
+
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
         let json = serde_json::to_string_pretty(&proof)?;
         match out {
@@ -839,6 +877,322 @@ async fn cmd_prove_zkvm(
             "zkVM feature is not enabled. Build with --features zkvm to enable SP1 proving."
         );
     }
+}
+
+#[allow(unused_variables, clippy::too_many_arguments)]
+async fn cmd_prove_zkvm_v2(
+    chain: &str,
+    address: &str,
+    recipient: &str,
+    mock: bool,
+    submit: bool,
+    baals_url: Option<&str>,
+    threshold_blocks: Option<u64>,
+    out: Option<&str>,
+) -> anyhow::Result<()> {
+    if mock && submit {
+        anyhow::bail!(
+            "--submit cannot be combined with --mock; BaaLS/contracts reject mock proofs"
+        );
+    }
+    chrononode_core::public_values::chain_id_bytes32(chain)
+        .map_err(|e| anyhow::anyhow!("invalid chain for a v2 SP1 dormancy proof: {}", e))?;
+    chrononode_core::public_values::parse_evm_address(recipient)
+        .map_err(|e| anyhow::anyhow!("invalid --recipient: {}", e))?;
+    let canonical = chrononode_core::smt::canonicalize_address(chain, address)
+        .map_err(|e| anyhow::anyhow!("invalid --address: {}", e))?;
+    let mut config = load_config();
+    let api_url = baals_url
+        .map(|s| s.to_string())
+        .or_else(|| config.attestation.baals_api_url.clone())
+        .unwrap_or_else(|| "http://localhost:18080".to_string());
+    config.attestation.baals_api_url = Some(api_url.clone());
+    let threshold = threshold_blocks.unwrap_or_else(|| config.dormancy.threshold_for(chain));
+    if threshold == 0 {
+        anyhow::bail!("threshold_blocks must be non-zero");
+    }
+
+    let pipeline = build_pipeline(chain, None).await?;
+    let store = StoredActivityIndex::load_for_chain(chain)?;
+    let (indexed_from, indexed_height) = store.coverage().ok_or_else(|| {
+        anyhow::anyhow!(
+            "No activity index for chain {}. Run `chrononode index-activity --chain {} --from <height>` first.",
+            chain,
+            chain
+        )
+    })?;
+    let latest_archived = pipeline
+        .latest_archived_height(chain)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("No blocks archived for chain {}", chain))?;
+    if indexed_height != latest_archived {
+        anyhow::bail!(
+            "Activity index ends at block {}, archive tip is {}. Run `chrononode index-activity --chain {}` so the SMT covers the archive tip.",
+            indexed_height,
+            latest_archived,
+            chain
+        );
+    }
+    let tip_block = pipeline.get_block_by_height(chain, indexed_height).await?;
+    let tip_hash = format!("0x{}", tip_block.block_hash_hex().trim_start_matches("0x"));
+    let (entry, siblings, root) = store
+        .prove(chain, &canonical)
+        .map_err(|e| anyhow::anyhow!("activity proof failed: {}", e))?;
+    let activity_root = format!("0x{}", hex::encode(root));
+    let dormant_since_block = entry.last_activity;
+    if dormant_since_block < indexed_from {
+        anyhow::bail!(
+            "Activity for {} starts at {} which is before indexedFromHeight {}",
+            canonical,
+            dormant_since_block,
+            indexed_from
+        );
+    }
+    if indexed_height < dormant_since_block || indexed_height - dormant_since_block < threshold {
+        anyhow::bail!(
+            "Dormancy window ({} blocks) does not satisfy the threshold ({} blocks)",
+            indexed_height.saturating_sub(dormant_since_block),
+            threshold
+        );
+    }
+
+    let checkpoint_request = CheckpointRequest {
+        source_chain_id: chain.to_string(),
+        tip_height: indexed_height,
+        tip_hash: tip_hash.clone(),
+        indexed_from_height: indexed_from,
+        indexed_height,
+        activity_root: activity_root.clone(),
+        checkpoint_time: 0,
+        nonce: 0,
+    };
+    let signed = request_signed_checkpoint(&api_url, &checkpoint_request)
+        .await
+        .map_err(|e| anyhow::anyhow!("BaaLS checkpoint failed: {}", e))?;
+    let checkpoint = signed.checkpoint.clone();
+    let tip_bytes = chrononode_core::smt::parse_bytes32_hex(&tip_hash)
+        .map_err(|e| anyhow::anyhow!("tip hash: {}", e))?;
+    let root_bytes = chrononode_core::smt::parse_bytes32_hex(&activity_root)
+        .map_err(|e| anyhow::anyhow!("activity root: {}", e))?;
+    let source_address_hash = format!(
+        "0x{}",
+        hex::encode(chrononode_core::smt::source_address_hash(&canonical))
+    );
+    let proof_hash_v2 = format!(
+        "0x{}",
+        hex::encode(
+            chrononode_core::smt::proof_hash_v2(
+                chain,
+                &canonical,
+                dormant_since_block,
+                indexed_height,
+                threshold,
+                &tip_bytes,
+                &root_bytes,
+            )
+            .map_err(|e| anyhow::anyhow!("proofHashV2: {}", e))?
+        )
+    );
+    let address_proof: Vec<String> = siblings
+        .iter()
+        .map(|sibling| format!("0x{}", hex::encode(sibling)))
+        .collect();
+    let input = chrononode_core::dormancy_v2::GuestInputV2 {
+        source_chain_id: chain.to_string(),
+        address: canonical.clone(),
+        dormant_since_block,
+        current_block: indexed_height,
+        threshold_blocks: threshold,
+        recipient: recipient.to_string(),
+        tip_hash: tip_hash.clone(),
+        activity_root: activity_root.clone(),
+        last_activity: entry.last_activity,
+        first_seen: entry.first_seen,
+        address_proof: address_proof.clone(),
+    };
+    // Host-side validation before invoking the prover mirrors the guest's checks.
+    chrononode_core::dormancy_v2::validate_and_encode(&input)
+        .map_err(|e| anyhow::anyhow!("v2 guest input invalid: {}", e))?;
+
+    #[cfg(feature = "zkvm")]
+    {
+        let (zk_proof, public_inputs, zk_proof_bincode) = if mock {
+            chrononode_core::zkvm::generate_sp1_proof_onchain_v2(&[], &input, true)
+                .map_err(|e| anyhow::anyhow!("Failed to generate v2 SP1 proof: {}", e))?
+        } else {
+            let elf = chrononode_cli::settings::resolve_sp1_v2_elf_bytes()?;
+            tracing::info!(
+                "Running SP1 v2 prover (checkpoint tip {}, root {})...",
+                indexed_height,
+                activity_root
+            );
+            chrononode_core::zkvm::generate_sp1_proof_onchain_v2(&elf, &input, false)
+                .map_err(|e| anyhow::anyhow!("Failed to generate v2 SP1 proof: {}", e))?
+        };
+        let proof = DormancyProof {
+            version: "chrononode:dormancy:v2".to_string(),
+            chain_id: chain.to_string(),
+            address: canonical.clone(),
+            dormant_since_block,
+            current_block: indexed_height,
+            threshold_blocks: threshold,
+            signer_pubkey: None,
+            signature: None,
+            evm_wallet: Some(recipient.to_string()),
+            claim_type: 8,
+            proof_type: "sp1_groth16_v2".to_string(),
+            zk_proof: Some(zk_proof),
+            zk_proof_bincode: Some(zk_proof_bincode),
+            public_inputs: Some(public_inputs),
+            confidence_tier: 1,
+            zk_proof_version: 2,
+            checkpoint: Some(checkpoint),
+            checkpoint_signature: Some(signed.signature.clone()),
+            source_address_hash: Some(source_address_hash),
+            proof_hash_v2: Some(proof_hash_v2),
+            activity_proof: Some(address_proof),
+        };
+        let json = serde_json::to_string_pretty(&proof)?;
+        match out {
+            Some(path) => std::fs::write(path, &json)?,
+            None => println!("{}", json),
+        }
+        if submit {
+            let submitter = BaalsSubmitter::new(&config);
+            if !submitter.is_configured() {
+                anyhow::bail!("BaaLS signing key is not configured; cannot --submit");
+            }
+            let sig = submitter
+                .submit_dormancy_proof(&proof, pipeline.index.as_ref())
+                .await
+                .map_err(|e| anyhow::anyhow!("BaaLS submit failed: {}", e))?;
+            println!("baals_signature={}", sig.unwrap_or_default());
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "zkvm"))]
+    {
+        let _ = (mock, out);
+        anyhow::bail!(
+            "zkVM feature is not enabled. Build with --features zkvm to enable SP1 proving."
+        );
+    }
+}
+
+async fn cmd_index_activity(
+    chain: &str,
+    from: Option<u64>,
+    to: Option<u64>,
+    refresh: bool,
+    reset: bool,
+) -> anyhow::Result<()> {
+    chrononode_core::public_values::chain_id_bytes32(chain)
+        .map_err(|e| anyhow::anyhow!("invalid chain: {}", e))?;
+    let pipeline = build_pipeline(chain, None).await?;
+    let latest_archived = pipeline
+        .latest_archived_height(chain)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("No blocks archived for chain {}", chain))?;
+
+    let mut store = if reset {
+        if from.is_none() {
+            anyhow::bail!("--reset requires --from so coverage has a defined start");
+        }
+        StoredActivityIndex::new(chain)
+    } else {
+        StoredActivityIndex::load_for_chain(chain)?
+    };
+
+    let start = match store.coverage() {
+        Some((existing_from, last)) => {
+            if let Some(req_from) = from {
+                if req_from < existing_from {
+                    anyhow::bail!(
+                        "--from {} is before existing coverage {}. Use --reset --from {} to rebuild.",
+                        req_from,
+                        existing_from,
+                        req_from
+                    );
+                }
+                if req_from > last + 1 {
+                    anyhow::bail!(
+                        "--from {} would leave a coverage gap after indexed height {}",
+                        req_from,
+                        last
+                    );
+                }
+            }
+            last + 1
+        }
+        None => from.ok_or_else(|| {
+            anyhow::anyhow!(
+                "No activity index yet for {}. Pass --from <height> to create it.",
+                chain
+            )
+        })?,
+    };
+    let target = to.unwrap_or(latest_archived);
+    if target > latest_archived {
+        anyhow::bail!(
+            "Requested height {} is above the archived tip {}; ingest first",
+            target,
+            latest_archived
+        );
+    }
+    if start > target {
+        println!(
+            "Activity index for {} is up to date: coverage {:?}, leaves {}, root {}",
+            chain,
+            store.coverage(),
+            store.leaf_count(),
+            store.root_hex()
+        );
+        return Ok(());
+    }
+    tracing::info!(
+        "Indexing activity for {} heights {}..={} (source: {})",
+        chain,
+        start,
+        target,
+        if refresh {
+            "provider refresh"
+        } else {
+            "archive"
+        }
+    );
+    for height in start..=target {
+        let block = if refresh {
+            pipeline.get_adapter().await.fetch_block(height).await?
+        } else {
+            pipeline.get_block_by_height(chain, height).await?
+        };
+        index_block_activity(
+            &mut store,
+            chain,
+            height,
+            &block,
+            Some(pipeline.index.as_ref()),
+        )
+        .await?;
+        advance_coverage(&mut store, height);
+        store.save_for_chain(chain)?;
+        if height == start || height == target || (height - start) % 100 == 0 {
+            println!(
+                "indexed height {}: {} leaves, root {}",
+                height,
+                store.leaf_count(),
+                store.root_hex()
+            );
+        }
+    }
+    println!(
+        "Activity index for {} complete: coverage {:?}, leaves {}, root {}",
+        chain,
+        store.coverage(),
+        store.leaf_count(),
+        store.root_hex()
+    );
+    Ok(())
 }
 
 async fn cmd_verify(proof_file: &str) -> anyhow::Result<()> {
@@ -1179,6 +1533,13 @@ async fn cmd_dormancy_scan(chain: &str, current_height: Option<u64>) -> anyhow::
                 zk_proof_bincode: None,
                 public_inputs: None,
                 confidence_tier: 2,
+
+                zk_proof_version: 0,
+                checkpoint: None,
+                checkpoint_signature: None,
+                source_address_hash: None,
+                proof_hash_v2: None,
+                activity_proof: None,
             };
             match submitter
                 .submit_dormancy_proof(&proof, index.as_ref())
@@ -2218,6 +2579,13 @@ display_name = "Reloaded Version"
                             zk_proof_bincode: None,
                             public_inputs: None,
                             confidence_tier: 2,
+
+                            zk_proof_version: 0,
+                            checkpoint: None,
+                            checkpoint_signature: None,
+                            source_address_hash: None,
+                            proof_hash_v2: None,
+                            activity_proof: None,
                         };
                         let result = submitter
                             .submit_dormancy_proof(&proof, index.as_ref())

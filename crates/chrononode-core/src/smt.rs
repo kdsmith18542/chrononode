@@ -32,6 +32,35 @@ fn u64_word(value: u64) -> [u8; 32] {
     word
 }
 
+/// Canonical wallet representation used by the SMT and one-claim key.
+///
+/// Bitcoin bech32/bech32m strings are lowercased; mixed-case bech32 is rejected instead of
+/// silently rewritten. Base58 strings (Bitcoin legacy, Dogecoin) stay case-sensitive. Every
+/// chain trims surrounding whitespace and rejects empty, overlong or embedded-whitespace values.
+/// Must match BaaLS `canonicalize_wallet` and the claim builder.
+pub fn canonicalize_address(chain_id: &str, address: &str) -> Result<String, &'static str> {
+    let trimmed = address.trim();
+    if trimmed.is_empty() {
+        return Err("wallet address is empty");
+    }
+    if trimmed.len() > 128 {
+        return Err("wallet address is longer than 128 bytes");
+    }
+    if trimmed.chars().any(|c| c.is_whitespace()) {
+        return Err("wallet address contains whitespace");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if chain_id.eq_ignore_ascii_case("bitcoin") && lower.starts_with("bc1") {
+        let has_lower = trimmed.chars().any(|c| c.is_ascii_lowercase());
+        let has_upper = trimmed.chars().any(|c| c.is_ascii_uppercase());
+        if has_lower && has_upper {
+            return Err("mixed-case bech32 address is not canonical");
+        }
+        return Ok(lower);
+    }
+    Ok(trimmed.to_string())
+}
+
 /// `abi.encode(uint64 lastActivity, uint64 firstSeen)`.
 pub fn activity_leaf(last_activity: u64, first_seen: u64) -> [u8; 32] {
     let mut encoded = [0u8; 64];
@@ -197,6 +226,31 @@ mod tests {
         let root = hex32(&"22".repeat(32));
         let hash = proof_hash_v2("bitcoin", WALLET, 800000, 800010, 10, &tip, &root).unwrap();
         assert_eq!(hash, hex32(PROOF_HASH));
+    }
+
+    #[test]
+    fn canonicalize_matches_baals_and_the_claim_builder() {
+        // Bech32 is case-insensitive, so uppercase and lowercase map to the same key.
+        assert_eq!(
+            canonicalize_address("bitcoin", "BC1QAR0SRRR7XFKVY5L643LYDNW9RE59GTZZWF5MDQ").unwrap(),
+            WALLET
+        );
+        assert_eq!(canonicalize_address("bitcoin", WALLET).unwrap(), WALLET);
+        // Mixed-case bech32 is rejected, not silently coerced.
+        assert!(
+            canonicalize_address("bitcoin", "Bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq").is_err()
+        );
+        // Base58 stays case-sensitive.
+        let b58 = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+        assert_eq!(canonicalize_address("bitcoin", b58).unwrap(), b58);
+        assert_eq!(
+            canonicalize_address("dogecoin", "DFundooostash7QQQq").unwrap(),
+            "DFundooostash7QQQq"
+        );
+        assert!(canonicalize_address("bitcoin", "").is_err());
+        assert!(canonicalize_address("bitcoin", " bc1q ").is_ok());
+        assert!(canonicalize_address("bitcoin", "bc1q x").is_err());
+        assert!(canonicalize_address("bitcoin", &"x".repeat(129)).is_err());
     }
 
     #[test]

@@ -402,6 +402,12 @@ mod tests {
             zk_proof_bincode: None,
             public_inputs: None,
             confidence_tier: 1,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         }
     }
 

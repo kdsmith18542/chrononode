@@ -1,4 +1,85 @@
-use chrononode_core::{CoreConfig, DormancyProof, Result};
+use chrononode_core::{CoreConfig, DormancyProof, Result, ZkCheckpoint};
+use serde::{Deserialize, Serialize};
+
+/// Unsigned checkpoint request posted to BaaLS `POST /api/v1/oracle/checkpoint`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CheckpointRequest {
+    pub source_chain_id: String,
+    pub tip_height: u64,
+    pub tip_hash: String,
+    pub indexed_from_height: u64,
+    pub indexed_height: u64,
+    pub activity_root: String,
+    pub checkpoint_time: u64,
+    pub nonce: u64,
+}
+
+/// BaaLS-signed checkpoint response.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SignedCheckpoint {
+    pub checkpoint: ZkCheckpoint,
+    pub signature: String,
+    #[serde(default)]
+    pub signer: Option<String>,
+    #[serde(default)]
+    pub digest: Option<String>,
+}
+
+/// Ask BaaLS to assign time/nonce and EIP-712 sign a checkpoint for this activity root.
+pub async fn request_signed_checkpoint(
+    api_url: &str,
+    request: &CheckpointRequest,
+) -> Result<SignedCheckpoint> {
+    let client = reqwest::Client::builder()
+        .user_agent("chrononode/0.1")
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap_or_default();
+    request_signed_checkpoint_with(&client, api_url, request).await
+}
+
+pub async fn request_signed_checkpoint_with(
+    client: &reqwest::Client,
+    api_url: &str,
+    request: &CheckpointRequest,
+) -> Result<SignedCheckpoint> {
+    let url = format!("{}/api/v1/oracle/checkpoint", api_url.trim_end_matches('/'));
+    let resp = client.post(&url).json(request).send().await.map_err(|e| {
+        chrononode_core::CoreError::Adapter(format!("BaaLS checkpoint request failed: {}", e))
+    })?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(chrononode_core::CoreError::Adapter(format!(
+            "BaaLS checkpoint returned {}: {}",
+            status, text
+        )));
+    }
+    let signed: SignedCheckpoint = resp.json().await.map_err(|e| {
+        chrononode_core::CoreError::Adapter(format!("BaaLS checkpoint parse failed: {}", e))
+    })?;
+    let returned = &signed.checkpoint;
+    if returned.source_chain_id != request.source_chain_id
+        || returned.tip_height != request.tip_height
+        || returned.indexed_from_height != request.indexed_from_height
+        || returned.indexed_height != request.indexed_height
+        || !returned.tip_hash.eq_ignore_ascii_case(&request.tip_hash)
+        || !returned
+            .activity_root
+            .eq_ignore_ascii_case(&request.activity_root)
+    {
+        return Err(chrononode_core::CoreError::Adapter(
+            "BaaLS checkpoint response does not match the requested tip/coverage/root".to_string(),
+        ));
+    }
+    let sig_hex = signed.signature.trim_start_matches("0x");
+    if sig_hex.len() != 130 || hex::decode(sig_hex).map(|b| b.len()).unwrap_or(0) != 65 {
+        return Err(chrononode_core::CoreError::Adapter(
+            "BaaLS checkpoint signature is not a 65-byte hex string".to_string(),
+        ));
+    }
+    Ok(signed)
+}
 
 pub struct BaalsSubmitter {
     client: reqwest::Client,
@@ -182,6 +263,12 @@ mod tests {
             zk_proof_bincode: None,
             public_inputs: None,
             confidence_tier: 1,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         }
     }
 
@@ -291,6 +378,79 @@ mod tests {
         let recorded = index.list_attestations(&proof.chain_id).await.unwrap();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].0, proof.address);
+    }
+
+    #[tokio::test]
+    async fn checkpoint_client_attaches_the_server_signature() {
+        init_logging();
+        let mut server = mockito::Server::new_async().await;
+        let request = CheckpointRequest {
+            source_chain_id: "bitcoin".to_string(),
+            tip_height: 800_010,
+            tip_hash: format!("0x{}", "11".repeat(32)),
+            indexed_from_height: 0,
+            indexed_height: 800_010,
+            activity_root: format!("0x{}", "22".repeat(32)),
+            checkpoint_time: 0,
+            nonce: 0,
+        };
+        let body = serde_json::json!({
+            "checkpoint": {
+                "source_chain_id": "bitcoin",
+                "tip_height": 800010,
+                "tip_hash": format!("0x{}", "11".repeat(32)),
+                "indexed_from_height": 0,
+                "indexed_height": 800010,
+                "activity_root": format!("0x{}", "22".repeat(32)),
+                "checkpoint_time": 1765728000u64,
+                "nonce": 7
+            },
+            "signature": format!("0x{}", "33".repeat(65)),
+            "signer": "0x00000000000000000000000000000000000000aa"
+        });
+        let mock = server
+            .mock("POST", "/api/v1/oracle/checkpoint")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "source_chain_id": "bitcoin",
+                "tip_height": 800010
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body.to_string())
+            .create_async()
+            .await;
+        let signed = request_signed_checkpoint(&server.url(), &request)
+            .await
+            .unwrap();
+        assert_eq!(signed.checkpoint.nonce, 7);
+        assert_eq!(signed.checkpoint.checkpoint_time, 1_765_728_000);
+        assert_eq!(signed.signature.len(), 132);
+        mock.assert_async().await;
+
+        // A different tip/root in the response is rejected.
+        let bad_body = serde_json::json!({
+            "checkpoint": {
+                "source_chain_id": "bitcoin",
+                "tip_height": 800010,
+                "tip_hash": format!("0x{}", "44".repeat(32)),
+                "indexed_from_height": 0,
+                "indexed_height": 800010,
+                "activity_root": format!("0x{}", "22".repeat(32)),
+                "checkpoint_time": 1, "nonce": 7
+            },
+            "signature": format!("0x{}", "33".repeat(65))
+        });
+        let bad = server
+            .mock("POST", "/api/v1/oracle/checkpoint")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(bad_body.to_string())
+            .create_async()
+            .await;
+        assert!(request_signed_checkpoint(&server.url(), &request)
+            .await
+            .is_err());
+        bad.assert_async().await;
     }
 
     #[tokio::test]

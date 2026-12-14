@@ -123,6 +123,13 @@ async fn test_baals_submitter_submit_with_mock() {
         zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 1,
+
+        zk_proof_version: 0,
+        checkpoint: None,
+        checkpoint_signature: None,
+        source_address_hash: None,
+        proof_hash_v2: None,
+        activity_proof: None,
     };
 
     let result = submitter
@@ -172,6 +179,13 @@ async fn test_baals_submitter_idempotent() {
         zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 1,
+
+        zk_proof_version: 0,
+        checkpoint: None,
+        checkpoint_signature: None,
+        source_address_hash: None,
+        proof_hash_v2: None,
+        activity_proof: None,
     };
 
     let result = submitter
@@ -215,6 +229,13 @@ async fn test_baals_submitter_retry_on_500() {
         zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 1,
+
+        zk_proof_version: 0,
+        checkpoint: None,
+        checkpoint_signature: None,
+        source_address_hash: None,
+        proof_hash_v2: None,
+        activity_proof: None,
     };
 
     let result = submitter.submit_dormancy_proof(&proof, &index).await;

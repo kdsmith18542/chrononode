@@ -48,6 +48,24 @@ pub struct DormancyProof {
     pub public_inputs: Option<String>, // Hex-encoded public inputs/commitments
     #[serde(default)]
     pub confidence_tier: u8,
+    /// zk proof version: 0/1 = legacy v1, 2 = checkpoint-anchored v2.
+    #[serde(default)]
+    pub zk_proof_version: u8,
+    /// BaaLS-signed v2 activity checkpoint (only set for v2 proofs).
+    #[serde(default)]
+    pub checkpoint: Option<crate::dormancy_v2::ZkCheckpoint>,
+    /// 65-byte EIP-712 checkpoint signature (`0x`-prefixed hex), only for v2.
+    #[serde(default)]
+    pub checkpoint_signature: Option<String>,
+    /// Canonical `keccak256(bytes(wallet))` for v2 proof JSON consumers.
+    #[serde(default)]
+    pub source_address_hash: Option<String>,
+    /// Canonical `proofHashV2` binding the checkpoint tip/root for v2 proof JSON consumers.
+    #[serde(default)]
+    pub proof_hash_v2: Option<String>,
+    /// 256 SMT siblings (leaf-to-root) for v2 proof JSON consumers.
+    #[serde(default)]
+    pub activity_proof: Option<Vec<String>>,
 }
 
 impl DormancyProof {

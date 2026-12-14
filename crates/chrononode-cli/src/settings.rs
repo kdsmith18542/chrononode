@@ -121,6 +121,23 @@ pub fn resolve_sp1_elf_bytes() -> anyhow::Result<Vec<u8>> {
     resolve_sp1_elf_bytes_with(None)
 }
 
+/// Resolve the checkpoint/SMT v2 guest ELF. `CHRONONODE_SP1_ELF_V2` wins, then the shared
+/// `CHRONONODE_SP1_ELF` / `[zkvm] sp1_elf_path`, then the checked-in v2 artifact.
+pub fn resolve_sp1_v2_elf_bytes() -> anyhow::Result<Vec<u8>> {
+    let elf_path = std::env::var("CHRONONODE_SP1_ELF_V2")
+        .ok()
+        .or_else(|| std::env::var("CHRONONODE_SP1_ELF").ok())
+        .or_else(|| load_config().zkvm.sp1_elf_path.clone())
+        .unwrap_or_else(|| "sp1-elf/chrononode-dormancy-v2".to_string());
+    std::fs::read(&elf_path).map_err(|e| {
+        anyhow::anyhow!(
+            "Failed to read v2 SP1 ELF from {}: {}. Set CHRONONODE_SP1_ELF_V2 or [zkvm] sp1_elf_path.",
+            elf_path,
+            e
+        )
+    })
+}
+
 /// Whether the Prometheus `/metrics` endpoint is exposed (`[metrics] enabled`).
 pub fn metrics_enabled() -> bool {
     load_config().metrics.enabled

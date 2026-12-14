@@ -223,3 +223,30 @@ Also back up the storage directory for `local_fs` backend:
 # systemd template path (XDG_DATA_HOME=/var/lib):
 /var/lib/chrononode/data/<chain>/
 ```
+
+## zk v2 activity index and checkpoint proof (2026-12-14)
+
+`chrononode-cli` maintains the persistent sparse activity tree in
+`<data_dir>/<chain>/activity_index.json` and produces checkpoint-anchored v2 proofs:
+
+```bash
+# Build/advance the index from archived blocks (or --refresh to re-read provider blocks with
+# prevout input addresses; --reset --from <height> rebuilds from scratch).
+CHRONONODE_DATA_DIR=/var/lib/chrononode-zk \
+  chrononode-cli index-activity --chain bitcoin --from 980044 --to 980056 --refresh --reset
+
+# Produce a v2 proof, fetch/EIP-712-attach the signed checkpoint from BaaLS, and POST it to
+# BaaLS /api/v1/oracle/attest so the separate EVMSubmitter loop submits submitZkDormancyClaimV2.
+CHRONONODE_DATA_DIR=/var/lib/chrononode-zk \
+CHRONONODE_SP1_ELF_V2=/var/lib/chrononode-zk/chrononode-dormancy-v2 \
+  chrononode-cli prove --chain bitcoin --address <bitcoin-address> \
+  --recipient <evm-address> --zkvm sp1v2 --out /tmp/zk-v2.json --submit
+```
+
+The v2 prover uses only the stored SMT proof and the tip block hash; it refuses to fetch the
+dormancy window. The BaaLS checkpoint endpoint is loopback-only and requires
+`BAALS_CHECKPOINT_VERIFIER`, `BAALS_CHECKPOINT_CHAIN_ID`, and the separate
+`BAALS_CHECKPOINT_PRIVATE_KEY`.
+
+Esplora pagination stops at the header `tx_count` and captures `vin[].prevout` addresses.
+`CHRONONODE_ESPLORA_PAGE_DELAY_MS` (default 250) paces pages to avoid public-endpoint HTTP 429.
