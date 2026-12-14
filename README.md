@@ -249,7 +249,7 @@ Active development with live VPS deployment for API + ingest services (bitcoin-l
 and dogecoin watch lists). Core archival, Merkle proof, dormancy, attestation, and
 EVM submission flows are implemented and covered by passing tests. The SP1 zkVM
 dormancy-proof track is feature-gated and pre-production. Outstanding work is tracked
-in [`TODO.md`](TODO.md).
+in local planning notes (``TODO.md``, not tracked) and the remaining-work plan at [`docs/superpowers/plans/2026-10-22-chrononode-remaining-work.md`](docs/superpowers/plans/2026-10-22-chrononode-remaining-work.md).
 
 ## License
 
