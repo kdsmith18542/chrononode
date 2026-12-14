@@ -250,3 +250,14 @@ dormancy window. The BaaLS checkpoint endpoint is loopback-only and requires
 
 Esplora pagination stops at the header `tx_count` and captures `vin[].prevout` addresses.
 `CHRONONODE_ESPLORA_PAGE_DELAY_MS` (default 250) paces pages to avoid public-endpoint HTTP 429.
+
+### Local Bitcoin Core RPC instead of public Esplora
+
+`[adapters.bitcoin-light]` also supports `mode = "rpc"` with `rpc_url` (basic auth or API-key
+headers). In RPC mode the block fetcher calls `getblock <hash> 3`, which includes
+`vin[].prevout.scriptPubKey.address(es)` for unpruned blocks; `index-activity` consumes that
+prevout data exactly like Esplora's `scriptpubkey_address`. For historical backfill and the v2
+dormancy index use an **unpruned** Bitcoin Core node (`prune=0`, `blocksonly=1` is fine) so
+prevout metadata is available for every block. Standard address-evidence commands still use the
+Esplora REST methods, so keep an Esplora endpoint as a fallback or query the local activity index
+directly. A pruned node can serve recent-block prevouts only and cannot replace a full archive.

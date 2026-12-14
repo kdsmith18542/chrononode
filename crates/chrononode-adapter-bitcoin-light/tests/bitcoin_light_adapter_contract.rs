@@ -201,3 +201,89 @@ async fn test_bitcoin_light_fallback_endpoint_on_429() {
     primary_mock.assert();
     secondary_mock.assert();
 }
+
+#[tokio::test]
+async fn test_bitcoin_light_rpc_fetch_block_uses_verbosity_3_and_keeps_prevout() {
+    let mut server = Server::new_async().await;
+    let hash_hex = "000000000000000000024bead8df69990852c202db0e0097c1a1ea2c0b1f2f3f";
+
+    let hash_mock = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+            "method": "getblockhash",
+            "params": [100]
+        })))
+        .with_status(200)
+        .with_body(
+            serde_json::json!({
+                "result": hash_hex,
+                "error": null,
+                "id": "chrononode"
+            })
+            .to_string(),
+        )
+        .create();
+
+    let block = serde_json::json!({
+        "hash": hash_hex,
+        "height": 100,
+        "time": 1234567890,
+        "previousblockhash": "000000000000000000015f6c0c6c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+        "tx": [{
+            "txid": "aabbccdd",
+            "locktime": 0,
+            "vin": [{
+                "txid": "prevtx",
+                "vout": 0,
+                "prevout": {
+                    "generated": false,
+                    "height": 50,
+                    "value": 0.01,
+                    "scriptPubKey": {
+                        "address": "1InputOwner",
+                        "type": "pubkeyhash"
+                    }
+                }
+            }],
+            "vout": [{
+                "value": 0.005,
+                "scriptPubKey": {
+                    "address": "1Recipient",
+                    "type": "pubkeyhash"
+                }
+            }]
+        }]
+    });
+    let block_mock = server
+        .mock("POST", "/")
+        .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+            "method": "getblock",
+            "params": [hash_hex, 3]
+        })))
+        .with_status(200)
+        .with_body(
+            serde_json::json!({
+                "result": block,
+                "error": null,
+                "id": "chrononode"
+            })
+            .to_string(),
+        )
+        .create();
+
+    let adapter = BitcoinLightAdapter::new_rpc(&server.url(), None, None, None, None);
+    let parsed = adapter.fetch_block(100).await.unwrap();
+    assert_eq!(parsed.height, 100);
+    assert_eq!(parsed.transactions.len(), 1);
+    assert_eq!(parsed.transactions[0].recipient, b"1Recipient");
+    assert_eq!(parsed.transactions[0].amount, 500_000);
+
+    let extra: serde_json::Value =
+        serde_json::from_slice(&parsed.transactions[0].extra_data).unwrap();
+    assert_eq!(
+        extra["vin"][0]["prevout"]["scriptPubKey"]["address"],
+        "1InputOwner"
+    );
+    hash_mock.assert();
+    block_mock.assert();
+}

@@ -122,6 +122,12 @@ struct BitcoinRpcVin {
     txid: Option<String>,
     vout: Option<u64>,
     coinbase: Option<String>,
+    /// Bitcoin Core `getblock` verbosity 3 returns spent-output details here
+    /// (`scriptPubKey.address`/`addresses`), which `extra_input_addresses` reads from
+    /// `extra_data`. Keep the raw value so Esplora-compatible activity indexing works without
+    /// an Esplora server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prevout: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -727,8 +733,10 @@ impl ChainAdapter for BitcoinLightAdapter {
                 let hash: String = self
                     .rpc_call("getblockhash", serde_json::json!([height]))
                     .await?;
+                // Verbosity 3 adds `vin[].prevout` for unpruned blocks, allowing the
+                // activity index to attribute spends to input owners without Esplora.
                 let block: BitcoinRpcBlock = self
-                    .rpc_call("getblock", serde_json::json!([hash, 2]))
+                    .rpc_call("getblock", serde_json::json!([hash, 3]))
                     .await?;
                 Ok(self.parse_block_rpc(&block))
             }
@@ -741,7 +749,7 @@ impl ChainAdapter for BitcoinLightAdapter {
             BitcoinProviderMode::Esplora => self.fetch_block_by_hash_str_esplora(&hash_hex).await,
             BitcoinProviderMode::JsonRpc => {
                 let block: BitcoinRpcBlock = self
-                    .rpc_call("getblock", serde_json::json!([hash_hex, 2]))
+                    .rpc_call("getblock", serde_json::json!([hash_hex, 3]))
                     .await?;
                 Ok(self.parse_block_rpc(&block))
             }

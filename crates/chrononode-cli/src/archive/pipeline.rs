@@ -421,9 +421,9 @@ pub fn extra_output_addresses(tx: &chrononode_core::ChronoTx) -> Vec<String> {
 
 /// Addresses that funded the inputs a transaction spends, from the adapter's `extra_data`.
 ///
-/// Esplora returns `vin[].prevout.scriptpubkey_address`; Bitcoin Core verbose=2 returns
-/// `vin[].prevout.scriptPubKey.address(es)`. Older archives built before prevout capture return
-/// an empty list (callers may still resolve in-archive UTXOs through the index).
+/// Esplora returns `vin[].prevout.scriptpubkey_address`; Bitcoin Core `getblock` verbosity 3
+/// returns `vin[].prevout.scriptPubKey.address(es)`. Older archives built before prevout capture
+/// return an empty list (callers may still resolve in-archive UTXOs through the index).
 pub fn extra_input_addresses(tx: &chrononode_core::ChronoTx) -> Vec<String> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&tx.extra_data) else {
         return Vec::new();

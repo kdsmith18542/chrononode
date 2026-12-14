@@ -77,8 +77,11 @@ url = "http://localhost:9070"
 # Esplora-compatible endpoints (first URL is primary, others are fallback)
 api_urls = ["https://mempool.space", "https://blockstream.info"]
 
-# JSON-RPC provider (mode="rpc"), e.g. QuickNode/GetBlock/Chainstack
-# rpc_url = "https://your-btc-rpc-endpoint"
+# JSON-RPC provider (mode="rpc"), e.g. local Bitcoin Core, QuickNode/GetBlock/Chainstack.
+# The adapter uses getblock(..., 3) so vin[].prevout is available to the v2 activity index.
+# For historical prevout/backfill the node must be unpruned (prune=0); a pruned node only
+# serves prevout for retained unpruned blocks.
+# rpc_url = "http://127.0.0.1:8332"
 # Optional basic auth
 # rpc_username = "user"
 # rpc_password = "pass"

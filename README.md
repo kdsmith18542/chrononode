@@ -124,7 +124,7 @@ crates/
 |-- chrononode-adapter-baals/   # BaaLS JSON-RPC adapter
 |-- chrononode-adapter-localfile/   # Local file import adapter
 |-- chrononode-adapter-bitcoin/     # bitcoind JSON-RPC (full node)
-|-- chrononode-adapter-bitcoin-light/  # Esplora/Blockstream REST
+|-- chrononode-adapter-bitcoin-light/  # Esplora REST or Bitcoin Core JSON-RPC (verbosity 3 prevouts)
 |-- chrononode-adapter-doge/        # BlockCypher REST
 |-- chrononode-adapter-ethereum/    # Ethereum JSON-RPC
 |-- chrononode-adapter-luckylode/   # verusd-family JSON-RPC (EmberHash)
