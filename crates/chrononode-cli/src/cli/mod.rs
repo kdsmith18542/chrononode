@@ -115,6 +115,10 @@ pub enum Commands {
         /// Discard any existing index and rebuild from --from
         #[arg(long, default_value_t = false)]
         reset: bool,
+
+        /// Persist the activity index after this many blocks (final state is always persisted)
+        #[arg(long, default_value_t = 1000)]
+        flush_every: u64,
     },
 
     /// Advance the activity index to the archive tip and publish a signed checkpoint to BaaLS

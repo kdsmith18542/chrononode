@@ -231,7 +231,9 @@ Also back up the storage directory for `local_fs` backend:
 
 ```bash
 # Build/advance the index from archived blocks (or --refresh to re-read provider blocks with
-# prevout input addresses; --reset --from <height> rebuilds from scratch).
+# prevout input addresses; --reset --from <height> rebuilds from scratch). The index is
+# persisted every --flush-every blocks (default 1000) and once at completion with the cached
+# SMT root; --flush-every 10000 reduces full-file JSON rewrites during large historical backfills.
 CHRONONODE_DATA_DIR=/var/lib/chrononode-zk \
   chrononode-cli index-activity --chain bitcoin --from 980044 --to 980056 --refresh --reset
 

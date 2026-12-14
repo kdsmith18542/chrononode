@@ -122,7 +122,8 @@ async fn main() -> anyhow::Result<()> {
             to,
             refresh,
             reset,
-        } => cmd_index_activity(&chain, from, to, refresh, reset).await?,
+            flush_every,
+        } => cmd_index_activity(&chain, from, to, refresh, reset, flush_every).await?,
         Commands::CheckpointPublish {
             chain,
             baals_url,
@@ -1104,9 +1105,13 @@ async fn cmd_index_activity(
     to: Option<u64>,
     refresh: bool,
     reset: bool,
+    flush_every: u64,
 ) -> anyhow::Result<()> {
     chrononode_core::public_values::chain_id_bytes32(chain)
         .map_err(|e| anyhow::anyhow!("invalid chain: {}", e))?;
+    if flush_every == 0 {
+        anyhow::bail!("--flush-every must be at least 1");
+    }
     let pipeline = build_pipeline(chain, None).await?;
     let latest_archived = pipeline
         .latest_archived_height(chain)
@@ -1159,17 +1164,18 @@ async fn cmd_index_activity(
         );
     }
     if start > target {
+        let root = store.cached_root_hex();
         println!(
             "Activity index for {} is up to date: coverage {:?}, leaves {}, root {}",
             chain,
             store.coverage(),
             store.leaf_count(),
-            store.root_hex()
+            root
         );
         return Ok(());
     }
     tracing::info!(
-        "Indexing activity for {} heights {}..={} (source: {})",
+        "Indexing activity for {} heights {}..={} (source: {}, flush_every: {})",
         chain,
         start,
         target,
@@ -1177,8 +1183,10 @@ async fn cmd_index_activity(
             "provider refresh"
         } else {
             "archive"
-        }
+        },
+        flush_every
     );
+    let mut blocks_since_save = 0u64;
     for height in start..=target {
         let block = if refresh {
             pipeline.get_adapter().await.fetch_block(height).await?
@@ -1194,22 +1202,30 @@ async fn cmd_index_activity(
         )
         .await?;
         advance_coverage(&mut store, height);
-        store.save_for_chain(chain)?;
+        blocks_since_save += 1;
+        if blocks_since_save >= flush_every {
+            store.save_for_chain(chain)?;
+            blocks_since_save = 0;
+        }
         if height == start || height == target || (height - start) % 100 == 0 {
+            // Root computation is O(leaves); only compute/cache it once at completion.
             println!(
-                "indexed height {}: {} leaves, root {}",
+                "indexed height {}: coverage {}..={}, {} leaves",
                 height,
-                store.leaf_count(),
-                store.root_hex()
+                store.indexed_from_height.unwrap_or(height),
+                store.indexed_height.unwrap_or(height),
+                store.leaf_count()
             );
         }
     }
+    let root = store.cached_root_hex();
+    store.save_for_chain(chain)?;
     println!(
         "Activity index for {} complete: coverage {:?}, leaves {}, root {}",
         chain,
         store.coverage(),
         store.leaf_count(),
-        store.root_hex()
+        root
     );
     Ok(())
 }
@@ -1250,13 +1266,16 @@ async fn cmd_checkpoint_publish(
             latest_archived
         );
     }
+    let mut advanced_index = false;
     if indexed_height < latest_archived {
+        advanced_index = true;
         tracing::info!(
             "Advancing activity index for {} heights {}..={} from archive",
             chain,
             indexed_height + 1,
             latest_archived
         );
+        let mut blocks_since_save = 0u64;
         for height in (indexed_height + 1)..=latest_archived {
             let block = pipeline.get_block_by_height(chain, height).await?;
             index_block_activity(
@@ -1268,7 +1287,11 @@ async fn cmd_checkpoint_publish(
             )
             .await?;
             advance_coverage(&mut store, height);
-            store.save_for_chain(chain)?;
+            blocks_since_save += 1;
+            if blocks_since_save >= 1000 {
+                store.save_for_chain(chain)?;
+                blocks_since_save = 0;
+            }
         }
     }
     let (indexed_from, indexed_height) = store
@@ -1288,7 +1311,7 @@ async fn cmd_checkpoint_publish(
     }
     let had_cached_root = store.cached_root.is_some();
     let activity_root = store.cached_root_hex();
-    if !had_cached_root || indexed_height != latest_archived {
+    if advanced_index || !had_cached_root {
         store.save_for_chain(chain)?;
     }
 

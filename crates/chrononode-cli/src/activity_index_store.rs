@@ -2,8 +2,9 @@
 //!
 //! The tree itself is rebuilt deterministically from a compact leaf file on load (wallet ->
 //! lastActivity/firstSeen). `index-activity` advances the archive coverage block by block and
-//! writes the file atomically after every block, so an interrupted run resumes at
-//! `indexed_height + 1`. The SMT root and inclusion proofs are produced by the shared
+//! writes the file atomically in batches (`--flush-every`, default 1000 blocks) and at
+//! completion, so an interrupted run resumes at `indexed_height + 1` from the last flushed
+//! block. The SMT root and inclusion proofs are produced by the shared
 //! `chrononode_core::activity_index::SparseMerkleTree` implementation used by the v2 tests and
 //! guest.
 
@@ -16,7 +17,9 @@ use chrononode_core::smt::{activity_key, activity_leaf, canonicalize_address};
 use chrononode_core::{ChronoBlock, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::archive::pipeline::{extra_input_addresses, extra_output_addresses, spent_outpoints};
+use crate::archive::pipeline::{
+    extra_input_addresses_and_unresolved_outpoints, extra_output_addresses,
+};
 use crate::index::IndexBackend;
 
 pub const ACTIVITY_INDEX_VERSION: u32 = 1;
@@ -227,6 +230,31 @@ fn plausible_wallet(chain_id: &str, address: &str) -> bool {
     }
 }
 
+/// Collect candidate wallets touched by one transaction, plus spent outpoints whose inputs had
+/// no prevout address and therefore still need a UTXO-table fallback lookup.
+fn collect_tx_candidates(
+    chain_id: &str,
+    tx: &chrononode_core::ChronoTx,
+) -> (Vec<String>, Vec<(String, u32)>) {
+    let mut candidates: Vec<String> = Vec::new();
+    // UTXO `sender` is an outpoint or "coinbase", not a wallet. Its input owners are
+    // captured from prevout below.
+    if !matches!(chain_id, "bitcoin" | "dogecoin") {
+        let sender = chrononode_core::zkvm::bytes_to_address(chain_id, &tx.sender);
+        if plausible_wallet(chain_id, &sender) {
+            candidates.push(sender);
+        }
+    }
+    let recipient = chrononode_core::zkvm::bytes_to_address(chain_id, &tx.recipient);
+    if plausible_wallet(chain_id, &recipient) {
+        candidates.push(recipient);
+    }
+    candidates.extend(extra_output_addresses(tx));
+    let (input_owners, unresolved_outpoints) = extra_input_addresses_and_unresolved_outpoints(tx);
+    candidates.extend(input_owners);
+    (candidates, unresolved_outpoints)
+}
+
 /// Update `store` with every input and output address active in `block`.
 pub async fn index_block_activity(
     store: &mut StoredActivityIndex,
@@ -237,35 +265,22 @@ pub async fn index_block_activity(
 ) -> Result<()> {
     let mut candidates: Vec<String> = Vec::new();
     for tx in &block.transactions {
-        // UTXO `sender` is an outpoint or "coinbase", not a wallet. Its input owners are
-        // captured from prevout below.
-        if !matches!(chain_id, "bitcoin" | "dogecoin") {
-            let sender = chrononode_core::zkvm::bytes_to_address(chain_id, &tx.sender);
-            if plausible_wallet(chain_id, &sender) {
-                candidates.push(sender);
-            }
-        }
-        let recipient = chrononode_core::zkvm::bytes_to_address(chain_id, &tx.recipient);
-        if plausible_wallet(chain_id, &recipient) {
-            candidates.push(recipient);
-        }
-        candidates.extend(extra_output_addresses(tx));
-        candidates.extend(extra_input_addresses(tx));
-
-        // Backstop for archives that predate prevout capture: resolve spent outpoints whose
-        // outputs are in the local UTXO table.
+        let (mut tx_candidates, unresolved_outpoints) = collect_tx_candidates(chain_id, tx);
+        // Backstop for archives that predate prevout capture: resolve only spent outpoints
+        // whose inputs did not already carry an owner address.
         if let Some(index) = index {
-            for (prev_txid, prev_vout) in spent_outpoints(tx) {
+            for (prev_txid, prev_vout) in unresolved_outpoints {
                 if let Ok(Some(owner)) = index
                     .get_utxo_address(chain_id, &prev_txid, prev_vout)
                     .await
                 {
                     if plausible_wallet(chain_id, &owner) {
-                        candidates.push(owner);
+                        tx_candidates.push(owner);
                     }
                 }
             }
         }
+        candidates.extend(tx_candidates);
     }
     candidates.sort();
     candidates.dedup();
@@ -391,6 +406,56 @@ mod tests {
                 first_seen: 120
             }
         );
+    }
+
+    #[test]
+    fn collect_tx_candidates_only_queries_missing_prevout_addresses() {
+        let mut block = block_with_esplora_tx(100);
+        block.transactions[0].extra_data = serde_json::to_vec(&serde_json::json!({
+            "vin": [
+                {
+                    "txid": "aa",
+                    "vout": 0,
+                    "prevout": { "scriptpubkey_address": "1ResolvedInput" }
+                },
+                { "txid": "bb", "vout": 1, "prevout": { "scriptPubKey": {} } },
+                { "txid": "cc", "vout": 2 }
+            ],
+            "vout": [
+                { "value": 1000, "scriptpubkey_address": "bc1qrecipient0000000000000000000000000000" }
+            ]
+        }))
+        .unwrap();
+        let (candidates, unresolved) = collect_tx_candidates("bitcoin", &block.transactions[0]);
+        assert!(candidates.contains(&"1ResolvedInput".to_string()));
+        assert_eq!(
+            unresolved,
+            vec![("bb".to_string(), 1), ("cc".to_string(), 2)]
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_root_is_persisted_and_invalidated() {
+        let mut store = StoredActivityIndex::new("bitcoin");
+        let block = block_with_esplora_tx(100);
+        index_block_activity(&mut store, "bitcoin", 100, &block, None)
+            .await
+            .unwrap();
+        advance_coverage(&mut store, 100);
+        let root = store.cached_root_hex();
+        assert_eq!(store.cached_root.as_deref(), Some(root.as_str()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity_index.json");
+        store.save_to_path(&path).unwrap();
+        let mut loaded = StoredActivityIndex::load_from_path("bitcoin", &path).unwrap();
+        assert_eq!(loaded.cached_root.as_deref(), Some(root.as_str()));
+        assert_eq!(loaded.cached_root_hex(), root);
+
+        loaded.record("bitcoin", "1NewWallet", 101).unwrap();
+        assert!(loaded.cached_root.is_none());
+        assert_ne!(loaded.cached_root_hex(), root);
+        assert!(loaded.cached_root.is_some());
     }
 
     #[test]
