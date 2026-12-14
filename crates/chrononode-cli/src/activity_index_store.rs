@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrononode_core::activity_index::SparseMerkleTree;
-use chrononode_core::smt::canonicalize_address;
+use chrononode_core::activity_index::{root_from_leaves, SparseMerkleTree};
+use chrononode_core::smt::{activity_key, activity_leaf, canonicalize_address};
 use chrononode_core::{ChronoBlock, Result};
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +39,9 @@ pub struct StoredActivityIndex {
     pub leaves: BTreeMap<String, ActivityEntry>,
     #[serde(default)]
     pub updated_at: u64,
+    /// Cached SMT root for the current leaves; cleared whenever `record` changes a leaf.
+    #[serde(default)]
+    pub cached_root: Option<String>,
 }
 
 impl StoredActivityIndex {
@@ -50,6 +53,7 @@ impl StoredActivityIndex {
             indexed_height: None,
             leaves: BTreeMap::new(),
             updated_at: 0,
+            cached_root: None,
         }
     }
 
@@ -140,6 +144,7 @@ impl StoredActivityIndex {
                 first_seen: height,
             });
         let _ = entry;
+        self.cached_root = None;
         Ok(())
     }
 
@@ -163,11 +168,28 @@ impl StoredActivityIndex {
     }
 
     pub fn root(&self) -> [u8; 32] {
-        self.tree().root()
+        let mut entries = Vec::with_capacity(self.leaves.len());
+        for (wallet, entry) in &self.leaves {
+            if let Ok(key) = activity_key(&self.chain_id, wallet) {
+                entries.push((key, activity_leaf(entry.last_activity, entry.first_seen)));
+            }
+        }
+        root_from_leaves(entries)
     }
 
     pub fn root_hex(&self) -> String {
         format!("0x{}", hex::encode(self.root()))
+    }
+
+    /// Return the cached root when available; otherwise compute it once and cache it in-memory.
+    /// Callers that want cross-process caching persist the index with `save_to_path` / `save_for_chain`.
+    pub fn cached_root_hex(&mut self) -> String {
+        if let Some(root) = &self.cached_root {
+            return root.clone();
+        }
+        let root = self.root_hex();
+        self.cached_root = Some(root.clone());
+        root
     }
 
     /// Inclusion proof for a canonical wallet: (entry, 256 siblings leaf-to-root, root).

@@ -99,6 +99,33 @@ impl SparseMerkleTree {
     }
 }
 
+/// Compute the SMT root directly from a leaf set without materialising the per-depth node cache.
+/// Uses O(n) memory instead of O(256n), which keeps checkpoint publishing safe for large indexes.
+pub fn root_from_leaves(mut leaves: Vec<([u8; 32], [u8; 32])>) -> [u8; 32] {
+    let empty = empty_hashes();
+    if leaves.is_empty() {
+        return empty[TREE_DEPTH];
+    }
+    leaves.sort_by_key(|a| a.0);
+    fn subtree(
+        leaves: &[([u8; 32], [u8; 32])],
+        depth: usize,
+        empty: &[[u8; 32]; TREE_DEPTH + 1],
+    ) -> [u8; 32] {
+        if leaves.is_empty() {
+            return empty[TREE_DEPTH - depth];
+        }
+        if depth == TREE_DEPTH {
+            return leaves[0].1;
+        }
+        let split = leaves.partition_point(|(key, _)| key_bit(key, depth) == 0);
+        let left = subtree(&leaves[..split], depth + 1, empty);
+        let right = subtree(&leaves[split..], depth + 1, empty);
+        hash_pair(&left, &right)
+    }
+    subtree(&leaves, 0, &empty)
+}
+
 /// First `depth` bits of `key`, right-padded with zeros.
 fn prefix_at(key: &[u8; 32], depth: usize) -> [u8; 32] {
     if depth == 0 {
@@ -194,6 +221,24 @@ mod tests {
             .prove("bitcoin", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa")
             .is_err());
         assert_eq!(tree.root(), empty_hashes()[TREE_DEPTH]);
+    }
+
+    #[test]
+    fn root_from_leaves_matches_incremental_tree() {
+        let mut tree = SparseMerkleTree::new();
+        let mut entries = Vec::new();
+        for i in 0u16..64 {
+            let mut key = [0u8; 32];
+            key[0] = (i.wrapping_mul(37) % 251) as u8;
+            key[1] = (i.wrapping_mul(17)) as u8;
+            let leaf = activity_leaf(100 + i as u64, 1 + (i % 7) as u64);
+            tree.insert_key(key, leaf);
+            entries.push((key, leaf));
+        }
+        assert_eq!(root_from_leaves(entries.clone()), tree.root());
+        entries.sort_by_key(|a| std::cmp::Reverse(a.0)); // root function must sort internally
+        assert_eq!(root_from_leaves(entries), tree.root());
+        assert_eq!(root_from_leaves(Vec::new()), empty_hashes()[TREE_DEPTH]);
     }
 
     #[test]

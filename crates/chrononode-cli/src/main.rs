@@ -1286,7 +1286,11 @@ async fn cmd_checkpoint_publish(
     if tip_hash.len() != 66 {
         anyhow::bail!("tip hash is not 32 bytes: {}", tip_hash);
     }
-    let activity_root = store.root_hex();
+    let had_cached_root = store.cached_root.is_some();
+    let activity_root = store.cached_root_hex();
+    if !had_cached_root || indexed_height != latest_archived {
+        store.save_for_chain(chain)?;
+    }
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
