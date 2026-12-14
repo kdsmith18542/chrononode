@@ -1267,6 +1267,7 @@ dependencies = [
  "async-trait",
  "chrononode-adapter-sdk",
  "chrononode-core",
+ "futures",
  "hex",
  "mockito",
  "reqwest 0.13.3",
