@@ -63,11 +63,11 @@ cd crates/chrononode-zkvm-program
 cargo prove build --release
 
 # ELF will be at:
-# target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program
+# target/elf-compilation/riscv32im-succinct-zkvm-elf/release/chrononode-zkvm-program
 ```
 
 **Prerequisites**:
-- Rust 1.75+ with RISC-V target: `rustup target add riscv64im-succinct-zkvm-elf`
+- SP1 3.4 toolchain. The supported build is the pinned Docker image `ghcr.io/succinctlabs/sp1:v3.4.0` (see `sp1-elf/README.md`); a newer local `cargo prove` emits a 64-bit ELF that SP1 3.4 rejects
 - SP1 CLI: `cargo install sp1-cli` (requires Succinct Labs account)
 
 ### 1.2 Build ChronoNode with zkVM Feature
@@ -211,7 +211,8 @@ forge script script/DeploySP1Verifier.s.sol \
 cd ../chrononode/crates/chrononode-zkvm-program
 
 # Extract program ID (hash of ELF bytes)
-export PROGRAM_ID=$(cat target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program | sha256sum | cut -d' ' -f1)
+# The program ID is the SP1 verifying-key hash, NOT the ELF's sha256:
+export PROGRAM_ID=$(cargo run -q --release -p chrononode-core --features zkvm --example sp1_vkey -- sp1-elf/chrononode-zkvm-program | sed 's/^program_id=//')
 
 echo "Program ID: 0x$PROGRAM_ID"
 ```
@@ -277,7 +278,7 @@ Update `config.toml`:
 ```toml
 [zkvm]
 enabled = true
-guest_program_elf_path = "crates/chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program"
+guest_program_elf_path = "crates/chrononode-zkvm-program/target/elf-compilation/riscv32im-succinct-zkvm-elf/release/chrononode-zkvm-program"
 mock_mode = false  # Set to true for testing without full prover
 
 [attestation]
@@ -440,7 +441,7 @@ cast call $RESURGE_TOKEN_ADDRESS "balanceOf(address)" 0xdeadbeef... --rpc-url <s
 
 ```bash
 # Solution: Set env var to correct path
-export CHRONONODE_SP1_ELF="/path/to/crates/chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program"
+export CHRONONODE_SP1_ELF="/path/to/crates/chrononode-zkvm-program/target/elf-compilation/riscv32im-succinct-zkvm-elf/release/chrononode-zkvm-program"
 
 # Or build it
 cd crates/chrononode-zkvm-program && cargo prove build --release

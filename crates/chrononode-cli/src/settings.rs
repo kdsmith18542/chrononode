@@ -95,11 +95,11 @@ pub fn storage_backend_name() -> String {
 /// under `crates/chrononode-zkvm-program/target/elf-compilation`.
 pub fn resolve_sp1_elf_path_with(override_path: Option<String>) -> String {
     std::env::var("CHRONONODE_SP1_ELF").ok().or(override_path).or_else(|| load_config().zkvm.sp1_elf_path.clone()).unwrap_or_else(|| {
-        let relative = "crates/chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program";
+        let relative = "crates/chrononode-zkvm-program/target/elf-compilation/riscv32im-succinct-zkvm-elf/release/chrononode-zkvm-program";
         if std::path::Path::new(relative).exists() {
             relative.to_string()
         } else {
-            "../chrononode-zkvm-program/target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program".to_string()
+            "../chrononode-zkvm-program/target/elf-compilation/riscv32im-succinct-zkvm-elf/release/chrononode-zkvm-program".to_string()
         }
     })
 }
