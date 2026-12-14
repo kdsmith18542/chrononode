@@ -1,9 +1,11 @@
+pub mod activity_index;
 pub mod adapters;
 pub mod address_evidence;
 pub mod block;
 pub mod chain;
 pub mod config;
 pub mod dormancy;
+pub mod dormancy_v2;
 pub mod dormancy_window;
 pub mod error;
 pub mod evidence;
@@ -12,6 +14,7 @@ pub mod policy;
 pub mod proof;
 pub mod public_values;
 pub mod signing;
+pub mod smt;
 pub mod zkvm;
 
 pub use block::{AuxPowInfo, ChronoBlock, ChronoEvent, ChronoTx, MergeProof, MergeStatus};

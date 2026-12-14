@@ -43,6 +43,37 @@ export CHRONONODE_SP1_ELF=/absolute/path/to/sp1-elf/chrononode-zkvm-program
 # alternative: [zkvm] sp1_elf_path in config.toml (env wins)
 ```
 
+## v2 checkpoint/SMT guest
+
+The zk v2 guest is a separate binary (`chrononode-dormancy-v2`), so the v1 program ID is never
+reused. It reads `chrononode_core::dormancy_v2::GuestInputV2` and commits the v2 ABI blob. On this
+host the bind mount produced zero-byte ELFs; build from a copy inside the container and copy the
+artifact out:
+
+```bash
+mkdir -p /tmp/sp1out
+docker run --rm --entrypoint bash -v "$PWD":/work -v /tmp/sp1out:/out \
+  ghcr.io/succinctlabs/sp1:v3.4.0 -lc '
+    export PATH=/root/.sp1/bin:$PATH
+    cp -a /work /tmp/chrono
+    rm -rf /tmp/chrono/crates/chrononode-zkvm-program/target
+    cd /tmp/chrono/crates/chrononode-zkvm-program
+    cargo prove build --binary chrononode-dormancy-v2 \
+      --elf-name chrononode-dormancy-v2 --output-directory /out'
+cp /tmp/sp1out/chrononode-dormancy-v2 sp1-elf/chrononode-dormancy-v2
+```
+
+Recorded build (2026-12-14):
+
+| Field | Value |
+|---|---|
+| Program ID | `0x003a5fbe608a3e35ca84ac4fe9a96043e3bc7e85e98d172ac9e86bc237f986d6` |
+| ELF sha256 | `88255a49154808b8e1e9aaf4272277eec5fe0ab0983cb675292fa507dc3bfb7e` |
+| Target | `riscv32im-succinct-zkvm-elf`, statically linked |
+| Toolchain | `ghcr.io/succinctlabs/sp1:v3.4.0` |
+| Files | `sp1-elf/chrononode-dormancy-v2`, `sp1-elf/VKEY-v2` |
+
+```
 ## Fail-loud behavior
 
 `prove --zkvm sp1` without `--mock` fails fast instead of producing a

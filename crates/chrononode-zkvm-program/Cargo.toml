@@ -8,8 +8,13 @@ publish = false
 name = "chrononode-zkvm-program"
 path = "src/main.rs"
 
+[[bin]]
+name = "chrononode-dormancy-v2"
+path = "src/bin/dormancy_v2.rs"
+
 [dependencies]
 sp1-zkvm = { version = "3.0.0" }
 serde = { version = "1", default-features = false, features = ["derive"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 hex = { version = "0.4", default-features = false, features = ["alloc"] }
+sha3 = { version = "0.10", default-features = false }

@@ -239,6 +239,184 @@ pub fn verify_sp1_proof(
 }
 
 #[cfg(test)]
+mod v2_host_tests {
+    use super::*;
+    use crate::activity_index::SparseMerkleTree;
+
+    fn fixture() -> GuestInputV2 {
+        let mut tree = SparseMerkleTree::new();
+        tree.insert(
+            "bitcoin",
+            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+            790000,
+            1000,
+        );
+        let proof = tree
+            .prove("bitcoin", "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq")
+            .unwrap();
+        GuestInputV2 {
+            source_chain_id: "bitcoin".into(),
+            address: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq".into(),
+            dormant_since_block: 800000,
+            current_block: 800010,
+            threshold_blocks: 10,
+            recipient: "0x99220419A29220ab0A2CDE25bF2C9ACBEddeEB1E".into(),
+            tip_hash: format!("0x{}", "11".repeat(32)),
+            activity_root: format!("0x{}", hex::encode(tree.root())),
+            last_activity: 790000,
+            first_seen: 1000,
+            address_proof: proof
+                .iter()
+                .map(|s| format!("0x{}", hex::encode(s)))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn mock_v2_generation_commits_real_public_values() {
+        let input = fixture();
+        let (proof, values, _) = generate_sp1_proof_onchain_v2(&[], &input, true).unwrap();
+        assert_eq!(proof, hex::encode(b"MOCK_SP1_GROTH16_PROOF_BYTES"));
+        let bytes = hex::decode(values).unwrap();
+        assert_eq!(bytes.len(), 416);
+        assert_eq!(
+            bytes,
+            crate::dormancy_v2::validate_and_encode(&input).unwrap()
+        );
+    }
+
+    #[test]
+    fn mock_v2_generation_rejects_invalid_input() {
+        let mut input = fixture();
+        input.threshold_blocks = 11;
+        assert!(generate_sp1_proof_onchain_v2(&[], &input, true).is_err());
+    }
+
+    #[test]
+    fn mock_v2_verification_requires_the_mock_flag() {
+        std::env::remove_var("CHRONONODE_ALLOW_MOCK_SP1");
+        let input = fixture();
+        let (proof, values, _) = generate_sp1_proof_onchain_v2(&[], &input, true).unwrap();
+        assert!(verify_sp1_proof_v2(&[], &proof, &values, true).is_err());
+        std::env::set_var("CHRONONODE_ALLOW_MOCK_SP1", "1");
+        assert!(verify_sp1_proof_v2(&[], &proof, &values, true).unwrap());
+        std::env::remove_var("CHRONONODE_ALLOW_MOCK_SP1");
+    }
+}
+
+pub use crate::dormancy_v2::GuestInputV2;
+
+/// Generate the on-chain and off-chain encodings of a v2 checkpoint-anchored dormancy proof.
+///
+/// Returns `(onchain_proof, public_values, bincode_proof)`. In mock mode the public values are
+/// the real ABI blob produced by the shared validator, so tests exercise the same bytes the
+/// guest would commit; only the proof bytes are fake.
+#[allow(unused_variables)]
+pub fn generate_sp1_proof_onchain_v2(
+    elf: &[u8],
+    input: &GuestInputV2,
+    mock: bool,
+) -> std::result::Result<(String, String, String), crate::CoreError> {
+    if mock {
+        let public_inputs = crate::dormancy_v2::validate_and_encode(input)
+            .map_err(|e| crate::CoreError::Adapter(format!("invalid v2 dormancy input: {}", e)))?;
+        let mock_proof_hex = hex::encode(b"MOCK_SP1_GROTH16_PROOF_BYTES");
+        return Ok((
+            mock_proof_hex.clone(),
+            hex::encode(public_inputs),
+            mock_proof_hex,
+        ));
+    }
+
+    #[cfg(feature = "zkvm")]
+    {
+        use sp1_sdk::{ProverClient, SP1Stdin};
+
+        if elf.is_empty() {
+            return Err(crate::CoreError::Adapter(
+                "empty SP1 ELF: build the v2 guest offline with `cargo prove build --bin chrononode-dormancy-v2` in crates/chrononode-zkvm-program, then set CHRONONODE_SP1_ELF to its ELF. Refusing to emit a silent mock proof.".into(),
+            ));
+        }
+
+        let mut stdin = SP1Stdin::new();
+        stdin.write(input);
+        let client = ProverClient::new();
+        let (pk, _) = client.setup(elf);
+        let proof = client.prove(&pk, stdin).groth16().run().map_err(|e| {
+            crate::CoreError::Adapter(format!("SP1 v2 proof generation failed: {}", e))
+        })?;
+
+        let onchain = proof.bytes();
+        let public_values = proof.public_values.as_slice();
+        let bincode = bincode::serialize(&proof).map_err(|e| {
+            crate::CoreError::Adapter(format!("SP1 v2 proof serialize failed: {}", e))
+        })?;
+        Ok((
+            hex::encode(onchain),
+            hex::encode(public_values),
+            hex::encode(bincode),
+        ))
+    }
+
+    #[cfg(not(feature = "zkvm"))]
+    Err(crate::CoreError::Adapter(
+        "zkVM feature is not enabled. Rebuild with `--features zkvm` and provide the v2 guest ELF built offline. Refusing to emit a silent mock proof.".into(),
+    ))
+}
+
+/// Verify a v2 SP1 proof off-chain. `proof_hex` is the bincode serialization returned by
+/// [`generate_sp1_proof_onchain_v2`].
+#[allow(unused_variables)]
+pub fn verify_sp1_proof_v2(
+    elf: &[u8],
+    proof_hex: &str,
+    public_inputs_hex: &str,
+    mock: bool,
+) -> std::result::Result<bool, crate::CoreError> {
+    if mock {
+        if std::env::var("CHRONONODE_ALLOW_MOCK_SP1").is_err() {
+            return Err(crate::CoreError::Adapter(
+                "mock SP1 verification disabled; set CHRONONODE_ALLOW_MOCK_SP1=1 for local testing"
+                    .into(),
+            ));
+        }
+        let expected = hex::encode(b"MOCK_SP1_GROTH16_PROOF_BYTES");
+        let values = hex::decode(public_inputs_hex)
+            .map_err(|e| crate::CoreError::Adapter(format!("decode public inputs: {}", e)))?;
+        return Ok(proof_hex == expected && !values.is_empty());
+    }
+
+    #[cfg(feature = "zkvm")]
+    {
+        use sp1_sdk::{ProverClient, SP1ProofWithPublicValues};
+
+        if elf.is_empty() {
+            return Err(crate::CoreError::Adapter(
+                "empty SP1 ELF: cannot verify a v2 proof without the guest program.".into(),
+            ));
+        }
+
+        let client = ProverClient::new();
+        let (_, vk) = client.setup(elf);
+        let proof_bytes = hex::decode(proof_hex)
+            .map_err(|e| crate::CoreError::Adapter(format!("decode v2 proof hex: {}", e)))?;
+        let proof =
+            bincode::deserialize::<SP1ProofWithPublicValues>(&proof_bytes).map_err(|e| {
+                crate::CoreError::Adapter(format!("Failed to deserialize v2 proof bytes: {}", e))
+            })?;
+        client
+            .verify(&proof, &vk)
+            .map(|_| true)
+            .map_err(|e| crate::CoreError::Adapter(format!("SP1 v2 verification failed: {}", e)))
+    }
+
+    #[cfg(not(feature = "zkvm"))]
+    Err(crate::CoreError::Adapter(
+        "zkVM feature is not enabled. Rebuild with `--features zkvm` to verify v2 proofs.".into(),
+    ))
+}
+
+#[cfg(test)]
 mod address_tests {
     use super::bytes_to_address;
 
