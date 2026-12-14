@@ -5,6 +5,7 @@ use chrononode_core::address_evidence::{
     AddressTx, TxMerkleProof, UtxoEntry, UtxoStatus,
 };
 use chrononode_core::{BlockModel, ChainAdapter, ChronoBlock, ChronoTx, CoreError, Result};
+use futures::StreamExt;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -237,32 +238,44 @@ impl BitcoinLightAdapter {
     }
 
     async fn fetch_block_txs(&self, block_hash: &str, tx_count: u64) -> Result<Vec<BlockstreamTx>> {
-        let mut all_txs = Vec::new();
-        let mut start_index = 0u64;
-        // Public Esplora endpoints rate-limit bursts (HTTP 429) on busy blocks; pace pages.
+        if tx_count == 0 {
+            return Ok(Vec::new());
+        }
+        // Esplora returns 25 transactions per page. Fetch pages with bounded concurrency and
+        // pacing so busy blocks finish in seconds without tripping provider 429/connection limits.
         let page_delay_ms = std::env::var("CHRONONODE_ESPLORA_PAGE_DELAY_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(250);
-        while (all_txs.len() as u64) < tx_count {
-            if start_index > 0 && page_delay_ms > 0 {
+        let concurrency = std::env::var("CHRONONODE_ESPLORA_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(3)
+            .clamp(1, 16);
+        let page_count = tx_count.div_ceil(25) as usize;
+        let mut pages: Vec<Option<Vec<BlockstreamTx>>> = vec![None; page_count];
+        let futures = futures::stream::iter(0..page_count).map(|page| async move {
+            if page > 0 && page_delay_ms > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(page_delay_ms)).await;
             }
+            let start_index = (page as u64) * 25;
             let path = format!("/api/block/{}/txs/{}", block_hash, start_index);
             let json = self.get(&path).await?;
             let txs: Vec<BlockstreamTx> = serde_json::from_value(json)
                 .map_err(|e| CoreError::Adapter(format!("failed to parse txs: {}", e)))?;
-            if txs.is_empty() {
-                break;
-            }
-            let count = txs.len() as u64;
+            Ok::<(usize, Vec<BlockstreamTx>), CoreError>((page, txs))
+        });
+        let mut stream = futures.buffer_unordered(concurrency);
+        while let Some(result) = stream.next().await {
+            let (page, txs) = result?;
+            pages[page] = Some(txs);
+        }
+        let mut all_txs = Vec::with_capacity(tx_count as usize);
+        for (page, txs) in pages.into_iter().enumerate() {
+            let txs = txs.ok_or_else(|| {
+                CoreError::Adapter(format!("block {} page {} missing", block_hash, page))
+            })?;
             all_txs.extend(txs);
-            // Stop exactly at tx_count. Blocks whose tx count is a multiple of 25 otherwise
-            // request one page past the end and receive HTTP 400, wedging ingest forever.
-            if all_txs.len() as u64 >= tx_count || count < 25 {
-                break;
-            }
-            start_index += count;
         }
         if all_txs.len() as u64 != tx_count {
             return Err(CoreError::Adapter(format!(
