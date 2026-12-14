@@ -1,4 +1,6 @@
-program_id=0x003d5af2e972bdb7e28d92c17c1d1b45247b780c864de97a7074696605e91532
-elf_sha256=6b565669876c189135107eb147702fc9166574cd8dcd29f5803a725f7e21a3b6
+program_id=0x000820d4668c0872145b65c9c45c3aa4979a1c28b51dc758dda7b07735ca63d3
+elf_sha256=b7f7c731dbceab4a3cf3cd55f12f39cb7ed180bf02771dfff9103c89f308ba65
+target=riscv32im-succinct-zkvm-elf (ELF 32-bit)
+toolchain=ghcr.io/succinctlabs/sp1:v3.4.0 (sp1-zkvm 3.4.0, --locked)
 built=2026-12-13
-source=fix/sp1-public-values-recipient (merged PR #4)
+source=91ed99e
