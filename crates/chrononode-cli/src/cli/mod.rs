@@ -117,6 +117,30 @@ pub enum Commands {
         reset: bool,
     },
 
+    /// Advance the activity index to the archive tip and publish a signed checkpoint to BaaLS
+    #[command(name = "checkpoint-publish")]
+    CheckpointPublish {
+        /// Chain identifier
+        #[arg(long)]
+        chain: String,
+
+        /// Override BaaLS API URL (default: config attestation.baals_api_url)
+        #[arg(long)]
+        baals_url: Option<String>,
+
+        /// Skip publishing when the latest checkpoint is younger than this many seconds
+        #[arg(long, default_value_t = 240)]
+        min_interval_seconds: u64,
+
+        /// Publish even if the latest checkpoint is within the minimum interval
+        #[arg(long, default_value_t = false)]
+        force: bool,
+
+        /// Write the signed checkpoint response JSON to this path (atomic replace)
+        #[arg(long)]
+        out: Option<String>,
+    },
+
     /// Verify a proof file
     Verify {
         /// Path to proof JSON file

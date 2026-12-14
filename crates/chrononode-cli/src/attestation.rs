@@ -15,7 +15,7 @@ pub struct CheckpointRequest {
 }
 
 /// BaaLS-signed checkpoint response.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedCheckpoint {
     pub checkpoint: ZkCheckpoint,
     pub signature: String,
@@ -76,6 +76,70 @@ pub async fn request_signed_checkpoint_with(
         chrononode_core::CoreError::Adapter(format!("BaaLS checkpoint signature {}", e))
     })?;
     Ok(signed)
+}
+
+/// Read the latest stored checkpoint from BaaLS without creating a new nonce.
+///
+/// Returns `Ok(None)` when BaaLS responds 404 (no checkpoint persisted yet).
+pub async fn fetch_latest_checkpoint(
+    api_url: &str,
+    chain: &str,
+) -> Result<Option<SignedCheckpoint>> {
+    let client = reqwest::Client::builder()
+        .user_agent("chrononode/0.1")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .unwrap_or_default();
+    fetch_latest_checkpoint_with(&client, api_url, chain).await
+}
+
+pub async fn fetch_latest_checkpoint_with(
+    client: &reqwest::Client,
+    api_url: &str,
+    chain: &str,
+) -> Result<Option<SignedCheckpoint>> {
+    let url = format!(
+        "{}/api/v1/oracle/checkpoint/latest/{}",
+        api_url.trim_end_matches('/'),
+        chain
+    );
+    let resp = client.get(&url).send().await.map_err(|e| {
+        chrononode_core::CoreError::Adapter(format!(
+            "BaaLS latest checkpoint request failed: {}",
+            e
+        ))
+    })?;
+    if resp.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(chrononode_core::CoreError::Adapter(format!(
+            "BaaLS latest checkpoint returned {}: {}",
+            status, text
+        )));
+    }
+    let signed: SignedCheckpoint = resp.json().await.map_err(|e| {
+        chrononode_core::CoreError::Adapter(format!("BaaLS checkpoint parse failed: {}", e))
+    })?;
+    validate_checkpoint_signature_hex(&signed.signature).map_err(|e| {
+        chrononode_core::CoreError::Adapter(format!("BaaLS checkpoint signature {}", e))
+    })?;
+    Ok(Some(signed))
+}
+
+/// Whether a stored checkpoint is recent enough that the publisher should skip this run.
+/// `min_interval_seconds == 0` disables throttling.
+pub fn checkpoint_within_min_interval(
+    checkpoint_time: u64,
+    now: u64,
+    min_interval_seconds: u64,
+) -> bool {
+    min_interval_seconds > 0
+        && checkpoint_time > 0
+        && now >= checkpoint_time
+        && now - checkpoint_time < min_interval_seconds
 }
 
 /// Accept a 65-byte EOA signature or a variable-length EIP-1271 contract/Safe signature blob
@@ -506,6 +570,62 @@ mod tests {
         let recorded = index.list_attestations(&proof.chain_id).await.unwrap();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].3, "failed");
+    }
+
+    #[tokio::test]
+    async fn latest_checkpoint_feed_returns_none_on_404_and_parses_signed_entry() {
+        init_logging();
+        let mut server = mockito::Server::new_async().await;
+        let missing = server
+            .mock("GET", "/api/v1/oracle/checkpoint/latest/bitcoin")
+            .with_status(404)
+            .with_body(r#"{"error":"checkpoint not found"}"#)
+            .create_async()
+            .await;
+        assert!(fetch_latest_checkpoint(&server.url(), "bitcoin")
+            .await
+            .unwrap()
+            .is_none());
+        missing.assert_async().await;
+
+        let body = serde_json::json!({
+            "checkpoint": {
+                "source_chain_id": "bitcoin",
+                "tip_height": 800010,
+                "tip_hash": format!("0x{}", "11".repeat(32)),
+                "indexed_from_height": 0,
+                "indexed_height": 800010,
+                "activity_root": format!("0x{}", "22".repeat(32)),
+                "checkpoint_time": 1765728000u64,
+                "nonce": 9
+            },
+            "signature": format!("0x{}", "33".repeat(130)),
+            "signer": "0x00000000000000000000000000000000000000aa"
+        });
+        let present = server
+            .mock("GET", "/api/v1/oracle/checkpoint/latest/bitcoin")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body.to_string())
+            .create_async()
+            .await;
+        let signed = fetch_latest_checkpoint(&server.url(), "bitcoin")
+            .await
+            .unwrap()
+            .expect("checkpoint present");
+        assert_eq!(signed.checkpoint.nonce, 9);
+        assert_eq!(signed.signature.len(), 262);
+        present.assert_async().await;
+    }
+
+    #[test]
+    fn checkpoint_min_interval_gate_skips_only_fresh_timestamps() {
+        assert!(checkpoint_within_min_interval(1000, 1240, 300));
+        assert!(!checkpoint_within_min_interval(1000, 1300, 300));
+        assert!(!checkpoint_within_min_interval(0, 1000, 300));
+        assert!(!checkpoint_within_min_interval(1000, 1000, 0));
+        // A clock rollback or future timestamp must not suppress publishing.
+        assert!(!checkpoint_within_min_interval(2000, 1000, 300));
     }
 
     #[test]

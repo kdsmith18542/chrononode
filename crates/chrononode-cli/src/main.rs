@@ -4,7 +4,10 @@ use chrononode_cli::activity_index_store::{
 };
 use chrononode_cli::api::http::{build_router, preload_artifact_registry, ApiState, RateLimiter};
 use chrononode_cli::archive::pipeline::ArchivePipeline;
-use chrononode_cli::attestation::{request_signed_checkpoint, BaalsSubmitter, CheckpointRequest};
+use chrononode_cli::attestation::{
+    checkpoint_within_min_interval, fetch_latest_checkpoint, request_signed_checkpoint,
+    BaalsSubmitter, CheckpointRequest,
+};
 use chrononode_cli::cli::{
     AddrEvidenceAction, CheckpointAction, Cli, Commands, ConfigAction, DormancyAction, MergeAction,
     QueryAction, WatchAction,
@@ -120,6 +123,22 @@ async fn main() -> anyhow::Result<()> {
             refresh,
             reset,
         } => cmd_index_activity(&chain, from, to, refresh, reset).await?,
+        Commands::CheckpointPublish {
+            chain,
+            baals_url,
+            min_interval_seconds,
+            force,
+            out,
+        } => {
+            cmd_checkpoint_publish(
+                &chain,
+                baals_url.as_deref(),
+                min_interval_seconds,
+                force,
+                out.as_deref(),
+            )
+            .await?
+        }
         Commands::Verify { proof_file } => cmd_verify(&proof_file).await?,
         Commands::Repair { chain, height } => cmd_repair(&chain, height).await?,
         Commands::VerifyArchive { chain, from, to } => cmd_verify_archive(&chain, from, to).await?,
@@ -1191,6 +1210,168 @@ async fn cmd_index_activity(
         store.coverage(),
         store.leaf_count(),
         store.root_hex()
+    );
+    Ok(())
+}
+
+async fn cmd_checkpoint_publish(
+    chain: &str,
+    baals_url: Option<&str>,
+    min_interval_seconds: u64,
+    force: bool,
+    out: Option<&str>,
+) -> anyhow::Result<()> {
+    chrononode_core::public_values::chain_id_bytes32(chain)
+        .map_err(|e| anyhow::anyhow!("invalid chain: {}", e))?;
+    let mut config = load_config();
+    let api_url = baals_url
+        .map(|s| s.to_string())
+        .or_else(|| config.attestation.baals_api_url.clone())
+        .unwrap_or_else(|| "http://localhost:18080".to_string());
+    config.attestation.baals_api_url = Some(api_url.clone());
+
+    let pipeline = build_pipeline(chain, None).await?;
+    let latest_archived = pipeline
+        .latest_archived_height(chain)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("No blocks archived for chain {}", chain))?;
+    let mut store = StoredActivityIndex::load_for_chain(chain)?;
+    let (_, indexed_height) = store.coverage().ok_or_else(|| {
+        anyhow::anyhow!(
+            "No activity index for chain {}. Run `chrononode index-activity --chain {} --from <height>` first.",
+            chain,
+            chain
+        )
+    })?;
+    if indexed_height > latest_archived {
+        anyhow::bail!(
+            "Activity index ends at block {} but archive tip is {}; rebuild or repair the archive before publishing",
+            indexed_height,
+            latest_archived
+        );
+    }
+    if indexed_height < latest_archived {
+        tracing::info!(
+            "Advancing activity index for {} heights {}..={} from archive",
+            chain,
+            indexed_height + 1,
+            latest_archived
+        );
+        for height in (indexed_height + 1)..=latest_archived {
+            let block = pipeline.get_block_by_height(chain, height).await?;
+            index_block_activity(
+                &mut store,
+                chain,
+                height,
+                &block,
+                Some(pipeline.index.as_ref()),
+            )
+            .await?;
+            advance_coverage(&mut store, height);
+            store.save_for_chain(chain)?;
+        }
+    }
+    let (indexed_from, indexed_height) = store
+        .coverage()
+        .ok_or_else(|| anyhow::anyhow!("activity index has no coverage after advance"))?;
+    if indexed_height != latest_archived {
+        anyhow::bail!(
+            "Activity index ends at block {} but archive tip is {} after advance",
+            indexed_height,
+            latest_archived
+        );
+    }
+    let tip_block = pipeline.get_block_by_height(chain, indexed_height).await?;
+    let tip_hash = format!("0x{}", tip_block.block_hash_hex().trim_start_matches("0x"));
+    if tip_hash.len() != 66 {
+        anyhow::bail!("tip hash is not 32 bytes: {}", tip_hash);
+    }
+    let activity_root = store.root_hex();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if !force && min_interval_seconds > 0 {
+        match fetch_latest_checkpoint(&api_url, chain).await {
+            Ok(Some(latest)) => {
+                if checkpoint_within_min_interval(
+                    latest.checkpoint.checkpoint_time,
+                    now,
+                    min_interval_seconds,
+                ) {
+                    let age = now.saturating_sub(latest.checkpoint.checkpoint_time);
+                    tracing::info!(
+                        "BaaLS latest checkpoint for {} nonce={} age={}s < {}s; skipping publish",
+                        chain,
+                        latest.checkpoint.nonce,
+                        age,
+                        min_interval_seconds
+                    );
+                    println!(
+                        "checkpoint-publish skipped: chain={} nonce={} age={}s min_interval={}s",
+                        chain, latest.checkpoint.nonce, age, min_interval_seconds
+                    );
+                    return Ok(());
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    "Latest checkpoint pre-check failed ({}); continuing to publish",
+                    e
+                );
+            }
+        }
+    }
+
+    let request = CheckpointRequest {
+        source_chain_id: chain.to_string(),
+        tip_height: indexed_height,
+        tip_hash: tip_hash.clone(),
+        indexed_from_height: indexed_from,
+        indexed_height,
+        activity_root: activity_root.clone(),
+        checkpoint_time: 0,
+        nonce: 0,
+    };
+    let signed = request_signed_checkpoint(&api_url, &request)
+        .await
+        .map_err(|e| anyhow::anyhow!("BaaLS checkpoint failed: {}", e))?;
+    if signed.checkpoint.checkpoint_time == 0 {
+        anyhow::bail!("BaaLS returned checkpoint_time=0");
+    }
+    if let Some(path) = out {
+        let path = Path::new(path);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        std::fs::write(
+            &tmp,
+            format!("{}\n", serde_json::to_string_pretty(&signed)?),
+        )?;
+        std::fs::rename(&tmp, path)?;
+    }
+    let sig_bytes = signed
+        .signature
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
+        .len()
+        / 2;
+    println!(
+        "Published checkpoint chain={} nonce={} time={} tip={} coverage={}..{} root={} signer={} signature_bytes={}",
+        signed.checkpoint.source_chain_id,
+        signed.checkpoint.nonce,
+        signed.checkpoint.checkpoint_time,
+        signed.checkpoint.tip_height,
+        signed.checkpoint.indexed_from_height,
+        signed.checkpoint.indexed_height,
+        signed.checkpoint.activity_root,
+        signed.signer.as_deref().unwrap_or("unknown"),
+        sig_bytes
     );
     Ok(())
 }
