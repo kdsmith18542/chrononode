@@ -14,7 +14,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
   lint:
     runs-on: ubuntu-latest
@@ -27,7 +27,7 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   # The SP1 zkvm path is feature-gated and heavy (sp1-sdk); keep it on its
   # own job so the fast gates stay fast, but never let it silently rot.
@@ -40,16 +40,16 @@ jobs:
         with:
           key: zkvm
       - name: Check zkvm feature
-        run: cargo check --workspace --features zkvm
+        run: cargo check --workspace --features zkvm --locked
 
   audit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Cargo.lock is intentionally untracked for this workspace, so
-      # audit-check's `cargo audit --file ./Cargo.lock` needs one first.
-      - name: Generate lockfile for the audit
-        run: cargo generate-lockfile
-      - uses: rustsec/audit-check@v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      # Cargo.lock is tracked, so the audit checks exactly what CI builds and ships.
+      # Run cargo-audit directly: rustsec/audit-check needs `checks: write`, which the
+      # default token here does not have.
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Audit
+        run: cargo audit

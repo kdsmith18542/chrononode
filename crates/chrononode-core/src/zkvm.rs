@@ -124,6 +124,7 @@ pub fn generate_sp1_proof(
 /// The first value is `proof.bytes()` — the encoding the Solidity verifier expects.
 /// The second is the guest public values. The third is the bincode-serialized
 /// `SP1ProofWithPublicValues`, kept only for ChronoNode's off-chain verifier.
+#[allow(unused_variables)] // `elf` is only read by the zkvm-gated branch below
 pub fn generate_sp1_proof_onchain(
     elf: &[u8],
     input: &GuestInput,
