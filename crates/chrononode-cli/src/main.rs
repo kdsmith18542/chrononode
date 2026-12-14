@@ -1380,7 +1380,10 @@ async fn cmd_serve(
         artifact_registry_path: Some(artifact_registry_path),
     });
     let app = build_router(state);
-    let addr = format!("0.0.0.0:{}", port);
+    // CHRONONODE_API_HOST lets an operator behind a reverse proxy keep the API on loopback.
+    // Default stays 0.0.0.0 so existing deployments behave the same.
+    let host = api_bind_host(std::env::var("CHRONONODE_API_HOST").ok())?;
+    let addr = std::net::SocketAddr::new(host, port).to_string();
     tracing::info!(
         "Starting ChronoNode API server on {} (chain={}, rate_limit={}/s)",
         addr,
@@ -2258,5 +2261,47 @@ display_name = "Reloaded Version"
 
         // Other chains are not checked here.
         assert!(check_watchable("bitcoin", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa").is_ok());
+    }
+}
+
+/// Resolve the API bind host from `CHRONONODE_API_HOST`: unset or empty means `0.0.0.0`; anything
+/// else must be an IP address, so a typo fails at startup instead of binding somewhere else.
+fn api_bind_host(value: Option<String>) -> anyhow::Result<std::net::IpAddr> {
+    match value.as_deref().map(str::trim) {
+        None | Some("") => Ok(std::net::IpAddr::from([0, 0, 0, 0])),
+        Some(v) => v
+            .parse()
+            .map_err(|_| anyhow::anyhow!("CHRONONODE_API_HOST must be an IP address, got {v:?}")),
+    }
+}
+
+#[cfg(test)]
+mod api_bind_host_tests {
+    use super::api_bind_host;
+
+    #[test]
+    fn defaults_to_all_interfaces() {
+        assert_eq!(api_bind_host(None).unwrap().to_string(), "0.0.0.0");
+        assert_eq!(
+            api_bind_host(Some(" ".into())).unwrap().to_string(),
+            "0.0.0.0"
+        );
+    }
+
+    #[test]
+    fn accepts_loopback() {
+        assert_eq!(
+            api_bind_host(Some("127.0.0.1".into())).unwrap().to_string(),
+            "127.0.0.1"
+        );
+        assert_eq!(
+            api_bind_host(Some("::1".into())).unwrap().to_string(),
+            "::1"
+        );
+    }
+
+    #[test]
+    fn rejects_hostnames() {
+        assert!(api_bind_host(Some("localhost".into())).is_err());
     }
 }
