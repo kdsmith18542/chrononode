@@ -245,4 +245,17 @@ mod tests {
         assert!(parse_bytes32_hex("0x1234").is_err());
         assert!(parse_bytes32_hex(&format!("0x{}", "11".repeat(32))).is_ok());
     }
+    #[test]
+    fn activity_key_and_leaf_match_independent_ethers_vectors() {
+        let key = activity_key("bitcoin", WALLET).unwrap();
+        assert_eq!(
+            hex::encode(key),
+            "e4b37c0b88d70caa3b2695e8644b961a1610ffc51bef88e28a26598cfe5bd84e"
+        );
+        let leaf = activity_leaf(790_000, 1_000);
+        assert_eq!(
+            hex::encode(leaf),
+            "cb815e86db03074e5dfd5e3afe282177861f4495a5286fe3c8817edd400dd524"
+        );
+    }
 }

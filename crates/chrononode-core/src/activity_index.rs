@@ -209,4 +209,24 @@ mod tests {
         assert_eq!(proof[255], empty[255]);
         assert!(parse_bytes32_hex(&format!("0x{}", "00".repeat(32))).is_err());
     }
+    #[test]
+    fn single_leaf_root_matches_an_independent_ethers_vector() {
+        let mut tree = SparseMerkleTree::new();
+        tree.insert(
+            "bitcoin",
+            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+            790_000,
+            1_000,
+        );
+        assert_eq!(
+            hex::encode(tree.root()),
+            "e1b0feea8a2857de5ba18f698f2cf22930899fc1fc763481fcd4632607e0589d"
+        );
+        let proof = tree
+            .prove("bitcoin", "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq")
+            .unwrap();
+        let key = activity_key("bitcoin", "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq").unwrap();
+        let leaf = activity_leaf(790_000, 1_000);
+        assert!(verify_activity_proof(&key, &leaf, &proof, &tree.root()));
+    }
 }
