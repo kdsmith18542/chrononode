@@ -3,6 +3,6 @@ elf_sha256=88255a49154808b8e1e9aaf4272277eec5fe0ab0983cb675292fa507dc3bfb7e
 target=riscv32im-succinct-zkvm-elf (ELF 32-bit RISC-V, statically linked)
 toolchain=ghcr.io/succinctlabs/sp1:v3.4.0 (sp1-zkvm 3.4.0)
 built=2026-12-14
-source=chrononode master + zk v2 dormancy guest (uncommitted at build time)
+source=chrononode ce49de6 (zk v2 dormancy guest)
 binary=sp1-elf/chrononode-dormancy-v2
 notes=v2 checkpoint/SMT guest; must not be replaced by the v1 0x000820d4... program
