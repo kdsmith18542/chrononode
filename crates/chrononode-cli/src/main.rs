@@ -798,13 +798,13 @@ async fn cmd_prove_zkvm(
             recipient: recipient.to_string(),
         };
 
-        let (zk_proof, public_inputs) = if mock {
-            chrononode_core::zkvm::generate_sp1_proof(&[], &input, true)
+        let (zk_proof, public_inputs, zk_proof_bincode) = if mock {
+            chrononode_core::zkvm::generate_sp1_proof_onchain(&[], &input, true)
                 .map_err(|e| anyhow::anyhow!("Failed to generate SP1 proof: {}", e))?
         } else {
             let elf = chrononode_cli::settings::resolve_sp1_elf_bytes()?;
             tracing::info!("Running SP1 prover...");
-            chrononode_core::zkvm::generate_sp1_proof(&elf, &input, false)
+            chrononode_core::zkvm::generate_sp1_proof_onchain(&elf, &input, false)
                 .map_err(|e| anyhow::anyhow!("Failed to generate SP1 proof: {}", e))?
         };
         let proof = DormancyProof {
@@ -820,6 +820,7 @@ async fn cmd_prove_zkvm(
             claim_type: 8,
             proof_type: "sp1_groth16".to_string(),
             zk_proof: Some(zk_proof),
+            zk_proof_bincode: Some(zk_proof_bincode),
             public_inputs: Some(public_inputs),
             confidence_tier: 1,
         };
@@ -1175,6 +1176,7 @@ async fn cmd_dormancy_scan(chain: &str, current_height: Option<u64>) -> anyhow::
                 claim_type: 5,
                 proof_type: "ed25519".to_string(),
                 zk_proof: None,
+                zk_proof_bincode: None,
                 public_inputs: None,
                 confidence_tier: 2,
             };
@@ -2210,6 +2212,7 @@ display_name = "Reloaded Version"
                             claim_type: 5,
                             proof_type: "ed25519".to_string(),
                             zk_proof: None,
+                            zk_proof_bincode: None,
                             public_inputs: None,
                             confidence_tier: 2,
                         };

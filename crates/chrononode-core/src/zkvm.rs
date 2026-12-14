@@ -119,6 +119,57 @@ pub fn generate_sp1_proof(
     ))
 }
 
+/// Generate the on-chain and off-chain encodings of an SP1 dormancy proof.
+///
+/// The first value is `proof.bytes()` — the encoding the Solidity verifier expects.
+/// The second is the guest public values. The third is the bincode-serialized
+/// `SP1ProofWithPublicValues`, kept only for ChronoNode's off-chain verifier.
+pub fn generate_sp1_proof_onchain(
+    elf: &[u8],
+    input: &GuestInput,
+    mock: bool,
+) -> std::result::Result<(String, String, String), crate::CoreError> {
+    if mock {
+        let public_inputs_hex = hex::encode(serde_json::to_vec(input).unwrap_or_default());
+        let mock_proof_hex = hex::encode(b"MOCK_SP1_GROTH16_PROOF_BYTES");
+        return Ok((mock_proof_hex.clone(), public_inputs_hex, mock_proof_hex));
+    }
+
+    #[cfg(feature = "zkvm")]
+    {
+        use sp1_sdk::{ProverClient, SP1Stdin};
+
+        if elf.is_empty() {
+            return Err(crate::CoreError::Adapter(
+                "empty SP1 ELF: build the guest program offline with `cargo prove build` in crates/chrononode-zkvm-program, then set CHRONONODE_SP1_ELF (or [zkvm] sp1_elf_path) to target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program. Refusing to emit a silent mock proof.".into(),
+            ));
+        }
+
+        let mut stdin = SP1Stdin::new();
+        stdin.write(input);
+        let client = ProverClient::new();
+        let (pk, _) = client.setup(elf);
+        let proof = client.prove(&pk, stdin).groth16().run().map_err(|e| {
+            crate::CoreError::Adapter(format!("SP1 proof generation failed: {}", e))
+        })?;
+
+        let onchain = proof.bytes();
+        let public_values = proof.public_values.as_slice();
+        let bincode = bincode::serialize(&proof)
+            .map_err(|e| crate::CoreError::Adapter(format!("SP1 proof serialize failed: {}", e)))?;
+        Ok((
+            hex::encode(onchain),
+            hex::encode(public_values),
+            hex::encode(bincode),
+        ))
+    }
+
+    #[cfg(not(feature = "zkvm"))]
+    Err(crate::CoreError::Adapter(
+        "zkVM feature is not enabled. Rebuild with `--features zkvm` AND provide the SP1 guest ELF built offline via `cargo prove build` in crates/chrononode-zkvm-program (set CHRONONODE_SP1_ELF to target/elf-compilation/riscv64im-succinct-zkvm-elf/release/chrononode-zkvm-program). Refusing to emit a silent mock proof.".into(),
+    ))
+}
+
 /// Verify SP1 proof off-chain.
 ///
 /// In mock mode, checks if the proof matches the mock signature.

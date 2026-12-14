@@ -120,6 +120,7 @@ async fn test_baals_submitter_submit_with_mock() {
         claim_type: 0,
         proof_type: "ed25519".to_string(),
         zk_proof: None,
+        zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 1,
     };
@@ -168,6 +169,7 @@ async fn test_baals_submitter_idempotent() {
         claim_type: 0,
         proof_type: "ed25519".to_string(),
         zk_proof: None,
+        zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 1,
     };
@@ -210,6 +212,7 @@ async fn test_baals_submitter_retry_on_500() {
         claim_type: 0,
         proof_type: "ed25519".to_string(),
         zk_proof: None,
+        zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 1,
     };

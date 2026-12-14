@@ -1046,6 +1046,7 @@ async fn get_dormancy_proof(
         claim_type: 5,
         proof_type: "ed25519".to_string(),
         zk_proof: None,
+        zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 2,
     };
@@ -1203,15 +1204,15 @@ async fn get_sp1_proof(
             );
         }
 
-        let (zk_proof, public_inputs) = if mock {
-            chrononode_core::zkvm::generate_sp1_proof(&[], &input, true)
+        let (zk_proof, public_inputs, zk_proof_bincode) = if mock {
+            chrononode_core::zkvm::generate_sp1_proof_onchain(&[], &input, true)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         } else {
             let elf = crate::settings::resolve_sp1_elf_bytes_with(
                 pipeline.config.zkvm.sp1_elf_path.clone(),
             )
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-            chrononode_core::zkvm::generate_sp1_proof(&elf, &input, false)
+            chrononode_core::zkvm::generate_sp1_proof_onchain(&elf, &input, false)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         };
 
@@ -1228,6 +1229,7 @@ async fn get_sp1_proof(
             claim_type: 8,
             proof_type: "sp1_groth16".to_string(),
             zk_proof: Some(zk_proof),
+            zk_proof_bincode: Some(zk_proof_bincode),
             public_inputs: Some(public_inputs),
             confidence_tier: 1,
         };
@@ -1382,6 +1384,7 @@ async fn submit_attestation(
         claim_type: 5,
         proof_type: "ed25519".to_string(),
         zk_proof: None,
+        zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 2,
     };

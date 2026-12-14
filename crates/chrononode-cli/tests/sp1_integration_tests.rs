@@ -150,6 +150,7 @@ mod sp1_dormancy_tests {
             claim_type: 8,
             proof_type: "sp1_groth16".to_string(),
             zk_proof: Some("deadbeef".to_string()), // Placeholder hex
+            zk_proof_bincode: None,
             public_inputs: Some("cafebabe".to_string()), // Placeholder hex
             confidence_tier: 1,
         };

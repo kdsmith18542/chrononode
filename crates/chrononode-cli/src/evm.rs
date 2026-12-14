@@ -399,6 +399,7 @@ mod tests {
             claim_type: 0,
             proof_type: "ed25519".to_string(),
             zk_proof: None,
+            zk_proof_bincode: None,
             public_inputs: None,
             confidence_tier: 1,
         }

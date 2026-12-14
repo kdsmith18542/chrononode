@@ -118,6 +118,7 @@ async fn test_dormancy_proof_sign_and_verify() {
         claim_type: 0,
         proof_type: "ed25519".to_string(),
         zk_proof: None,
+        zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 1,
     };
@@ -152,6 +153,7 @@ async fn test_dormancy_proof_no_keypair_fails_verify() {
         claim_type: 0,
         proof_type: "ed25519".to_string(),
         zk_proof: None,
+        zk_proof_bincode: None,
         public_inputs: None,
         confidence_tier: 1,
     };

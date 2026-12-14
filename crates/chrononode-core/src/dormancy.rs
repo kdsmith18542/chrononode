@@ -43,7 +43,8 @@ pub struct DormancyProof {
     pub claim_type: u8,
     #[serde(default = "default_proof_type")]
     pub proof_type: String, // "ed25519" or "sp1_groth16"
-    pub zk_proof: Option<String>,      // Hex-encoded SP1 Groth16 proof
+    pub zk_proof: Option<String>, // Hex-encoded on-chain SP1 Groth16 proof bytes
+    pub zk_proof_bincode: Option<String>, // Optional full proof struct for off-chain verification
     pub public_inputs: Option<String>, // Hex-encoded public inputs/commitments
     #[serde(default)]
     pub confidence_tier: u8,
