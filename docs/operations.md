@@ -237,6 +237,10 @@ Also back up the storage directory for `local_fs` backend:
 CHRONONODE_DATA_DIR=/var/lib/chrononode-zk \
   chrononode-cli index-activity --chain bitcoin --from 980044 --to 980056 --refresh --reset
 
+# checkpoint-publish --out writes newly signed checkpoints atomically; when a run skips because
+# the latest BaaLS checkpoint is younger than --min-interval-seconds, it refreshes --out from
+# GET /api/v1/oracle/checkpoint/latest/<chain> so local evidence never lags BaaLS.
+
 # Produce a v2 proof, fetch/EIP-712-attach the signed checkpoint from BaaLS, and POST it to
 # BaaLS /api/v1/oracle/attest so the separate EVMSubmitter loop submits submitZkDormancyClaimV2.
 CHRONONODE_DATA_DIR=/var/lib/chrononode-zk \
