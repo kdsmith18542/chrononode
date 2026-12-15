@@ -1,5 +1,7 @@
 use chrononode_core::Result;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 use std::path::Path;
 use std::time::Duration;
 
@@ -55,10 +57,19 @@ impl SqliteIndex {
         // transaction, so the default 5s busy timeout is too short for a concurrent
         // publisher's schema check and it fails with "database is locked". Wait up to two
         // minutes for the writer to commit instead.
+        let cache_kib = std::env::var("CHRONONODE_SQLITE_CACHE_KIB")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|v| *v >= 8192)
+            .unwrap_or(524_288);
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
-            .busy_timeout(Duration::from_secs(120));
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .busy_timeout(Duration::from_secs(120))
+            .pragma("cache_size", format!("-{}", cache_kib))
+            .pragma("temp_store", "MEMORY");
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(options)
