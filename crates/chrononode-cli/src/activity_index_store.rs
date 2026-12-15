@@ -17,9 +17,7 @@ use chrononode_core::smt::{activity_key, activity_leaf, canonicalize_address};
 use chrononode_core::{ChronoBlock, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::archive::pipeline::{
-    extra_input_addresses_and_unresolved_outpoints, extra_output_addresses,
-};
+use crate::archive::pipeline::extra_addresses;
 use crate::index::IndexBackend;
 
 pub const ACTIVITY_INDEX_VERSION: u32 = 1;
@@ -131,10 +129,8 @@ impl StoredActivityIndex {
         self.leaves.len()
     }
 
-    /// Record one activity height for a canonical wallet.
-    pub fn record(&mut self, chain_id: &str, wallet: &str, height: u64) -> Result<()> {
-        let canonical = canonicalize_address(chain_id, wallet)
-            .map_err(|e| chrononode_core::CoreError::Adapter(format!("invalid wallet: {}", e)))?;
+    /// Record one activity height for an already-canonical wallet.
+    fn record_canonical(&mut self, canonical: String, height: u64) {
         let entry = self
             .leaves
             .entry(canonical)
@@ -148,6 +144,13 @@ impl StoredActivityIndex {
             });
         let _ = entry;
         self.cached_root = None;
+    }
+
+    /// Record one activity height for a canonical wallet.
+    pub fn record(&mut self, chain_id: &str, wallet: &str, height: u64) -> Result<()> {
+        let canonical = canonicalize_address(chain_id, wallet)
+            .map_err(|e| chrononode_core::CoreError::Adapter(format!("invalid wallet: {}", e)))?;
+        self.record_canonical(canonical, height);
         Ok(())
     }
 
@@ -249,8 +252,8 @@ fn collect_tx_candidates(
     if plausible_wallet(chain_id, &recipient) {
         candidates.push(recipient);
     }
-    candidates.extend(extra_output_addresses(tx));
-    let (input_owners, unresolved_outpoints) = extra_input_addresses_and_unresolved_outpoints(tx);
+    let (outputs, input_owners, unresolved_outpoints) = extra_addresses(tx);
+    candidates.extend(outputs);
     candidates.extend(input_owners);
     (candidates, unresolved_outpoints)
 }
@@ -287,10 +290,10 @@ pub async fn index_block_activity(
     for wallet in candidates {
         // Ignore malformed/non-address script hex; a real output parser already captured
         // every valid address, and the guest requires canonical 1..=128-byte strings.
-        if canonicalize_address(chain_id, &wallet).is_err() {
+        let Ok(canonical) = canonicalize_address(chain_id, &wallet) else {
             continue;
-        }
-        store.record(chain_id, &wallet, height)?;
+        };
+        store.record_canonical(canonical, height);
     }
     Ok(())
 }

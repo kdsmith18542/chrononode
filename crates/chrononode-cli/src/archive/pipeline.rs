@@ -389,15 +389,10 @@ impl ArchivePipeline {
     }
 }
 
-/// Addresses from every output in the adapter's `extra_data` JSON.
-pub fn extra_output_addresses(tx: &chrononode_core::ChronoTx) -> Vec<String> {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&tx.extra_data) else {
-        return Vec::new();
-    };
+fn collect_output_addresses(value: &serde_json::Value, addresses: &mut Vec<String>) {
     let Some(vout) = value.get("vout").and_then(|v| v.as_array()) else {
-        return Vec::new();
+        return;
     };
-    let mut addresses = Vec::new();
     for output in vout {
         // Esplora uses scriptpubkey_address; Bitcoin Core RPC uses scriptPubKey.address(es).
         if let Some(address) = output.get("scriptpubkey_address").and_then(|v| v.as_str()) {
@@ -416,24 +411,11 @@ pub fn extra_output_addresses(tx: &chrononode_core::ChronoTx) -> Vec<String> {
             }
         }
     }
-    addresses.sort();
-    addresses.dedup();
-    addresses
 }
 
-/// Input owner addresses from `vin[].prevout`, plus spent outpoints whose input carried no
-/// prevout address.
-///
-/// Esplora returns `vin[].prevout.scriptpubkey_address`; Bitcoin Core `getblock` verbosity 3
-/// returns `vin[].prevout.scriptPubKey.address(es)`. Older archives built before prevout capture
-/// yield an empty address list and all spendable outpoints as unresolved, so callers can fall
-/// back to the in-archive UTXO table only for those outpoints.
-pub fn extra_input_addresses_and_unresolved_outpoints(
-    tx: &chrononode_core::ChronoTx,
+fn collect_input_addresses_and_unresolved(
+    value: &serde_json::Value,
 ) -> (Vec<String>, Vec<(String, u32)>) {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&tx.extra_data) else {
-        return (Vec::new(), Vec::new());
-    };
     let Some(vin) = value.get("vin").and_then(|v| v.as_array()) else {
         return (Vec::new(), Vec::new());
     };
@@ -480,11 +462,60 @@ pub fn extra_input_addresses_and_unresolved_outpoints(
             }
         }
     }
+    (addresses, unresolved)
+}
+
+/// Addresses from every output in the adapter's `extra_data` JSON.
+pub fn extra_output_addresses(tx: &chrononode_core::ChronoTx) -> Vec<String> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&tx.extra_data) else {
+        return Vec::new();
+    };
+    let mut addresses = Vec::new();
+    collect_output_addresses(&value, &mut addresses);
+    addresses.sort();
+    addresses.dedup();
+    addresses
+}
+
+/// Input owner addresses from `vin[].prevout`, plus spent outpoints whose input carried no
+/// prevout address.
+///
+/// Esplora returns `vin[].prevout.scriptpubkey_address`; Bitcoin Core `getblock` verbosity 3
+/// returns `vin[].prevout.scriptPubKey.address(es)`. Older archives built before prevout capture
+/// yield an empty address list and all spendable outpoints as unresolved, so callers can fall
+/// back to the in-archive UTXO table only for those outpoints.
+pub fn extra_input_addresses_and_unresolved_outpoints(
+    tx: &chrononode_core::ChronoTx,
+) -> (Vec<String>, Vec<(String, u32)>) {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&tx.extra_data) else {
+        return (Vec::new(), Vec::new());
+    };
+    let (mut addresses, mut unresolved) = collect_input_addresses_and_unresolved(&value);
     addresses.sort();
     addresses.dedup();
     unresolved.sort();
     unresolved.dedup();
     (addresses, unresolved)
+}
+
+/// Output addresses, input owner addresses, and unresolved spent outpoints parsed in one pass
+/// over the transaction's `extra_data` JSON (hot path for activity indexing).
+pub fn extra_addresses(
+    tx: &chrononode_core::ChronoTx,
+) -> (Vec<String>, Vec<String>, Vec<(String, u32)>) {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&tx.extra_data) else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    let mut outputs = Vec::new();
+    collect_output_addresses(&value, &mut outputs);
+    outputs.sort();
+    outputs.dedup();
+    let (mut inputs, mut unresolved) = collect_input_addresses_and_unresolved(&value);
+    inputs.sort();
+    inputs.dedup();
+    unresolved.sort();
+    unresolved.dedup();
+    (outputs, inputs, unresolved)
 }
 
 /// Addresses that funded the inputs a transaction spends, from the adapter's `extra_data`.
@@ -569,6 +600,25 @@ mod tests {
         );
         let empty = tx_with_extra(serde_json::json!({}));
         assert!(spent_outpoints(&empty).is_empty());
+    }
+
+    #[test]
+    fn extra_addresses_returns_outputs_inputs_and_unresolved_in_one_call() {
+        let tx = tx_with_extra(serde_json::json!({
+            "vin": [
+                { "txid": "aa", "vout": 0, "prevout": { "scriptpubkey_address": "bc1qowner" } },
+                { "txid": "bb", "vout": 1, "prevout": { "scriptPubKey": {} } },
+                { "coinbase": "00" }
+            ],
+            "vout": [
+                { "scriptpubkey_address": "bc1qout" },
+                { "scriptPubKey": { "addresses": ["bc1qout", "bc1qout2"] } }
+            ]
+        }));
+        let (outputs, inputs, unresolved) = extra_addresses(&tx);
+        assert_eq!(outputs, vec!["bc1qout".to_string(), "bc1qout2".to_string()]);
+        assert_eq!(inputs, vec!["bc1qowner".to_string()]);
+        assert_eq!(unresolved, vec![("bb".to_string(), 1)]);
     }
 
     #[test]
