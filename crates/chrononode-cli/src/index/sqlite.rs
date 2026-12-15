@@ -1,6 +1,7 @@
 use chrononode_core::Result;
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use std::path::Path;
+use std::time::Duration;
 
 pub type CheckpointRow = (
     String,
@@ -49,10 +50,18 @@ pub struct ArchivedBlockInsert<'a> {
 
 impl SqliteIndex {
     pub async fn open(path: &Path) -> Result<Self> {
-        let db_url = format!("sqlite:{}?mode=rwc", path.display());
+        // The follow-ingest service and the periodic checkpoint publisher (plus any API
+        // process) open separate SQLite connections. Ingest writes a multi-second block
+        // transaction, so the default 5s busy timeout is too short for a concurrent
+        // publisher's schema check and it fails with "database is locked". Wait up to two
+        // minutes for the writer to commit instead.
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(120));
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
-            .connect(&db_url)
+            .connect_with(options)
             .await
             .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
         let index = Self { pool };
