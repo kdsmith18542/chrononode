@@ -6,7 +6,7 @@ use chrononode_cli::api::http::{build_router, preload_artifact_registry, ApiStat
 use chrononode_cli::archive::pipeline::ArchivePipeline;
 use chrononode_cli::attestation::{
     checkpoint_within_min_interval, fetch_latest_checkpoint, request_signed_checkpoint,
-    BaalsSubmitter, CheckpointRequest,
+    write_signed_checkpoint_atomic, BaalsSubmitter, CheckpointRequest,
 };
 use chrononode_cli::cli::{
     AddrEvidenceAction, CheckpointAction, Cli, Commands, ConfigAction, DormancyAction, MergeAction,
@@ -1328,6 +1328,9 @@ async fn cmd_checkpoint_publish(
                     min_interval_seconds,
                 ) {
                     let age = now.saturating_sub(latest.checkpoint.checkpoint_time);
+                    if let Some(path) = out {
+                        write_signed_checkpoint_atomic(Path::new(path), &latest)?;
+                    }
                     tracing::info!(
                         "BaaLS latest checkpoint for {} nonce={} age={}s < {}s; skipping publish",
                         chain,
@@ -1369,18 +1372,7 @@ async fn cmd_checkpoint_publish(
         anyhow::bail!("BaaLS returned checkpoint_time=0");
     }
     if let Some(path) = out {
-        let path = Path::new(path);
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-        std::fs::write(
-            &tmp,
-            format!("{}\n", serde_json::to_string_pretty(&signed)?),
-        )?;
-        std::fs::rename(&tmp, path)?;
+        write_signed_checkpoint_atomic(Path::new(path), &signed)?;
     }
     let sig_bytes = signed
         .signature

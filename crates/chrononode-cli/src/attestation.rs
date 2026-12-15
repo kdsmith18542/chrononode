@@ -25,6 +25,27 @@ pub struct SignedCheckpoint {
     pub digest: Option<String>,
 }
 
+/// Atomically write a signed checkpoint response as pretty JSON (used by `checkpoint-publish
+/// --out` for both newly published and skipped-but-refreshed latest checkpoints).
+pub fn write_signed_checkpoint_atomic(
+    path: &std::path::Path,
+    signed: &SignedCheckpoint,
+) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        }
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let json = serde_json::to_string_pretty(signed)
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+    std::fs::write(&tmp, format!("{}\n", json))
+        .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+    std::fs::rename(&tmp, path).map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+    Ok(())
+}
+
 /// Ask BaaLS to assign time/nonce and EIP-712 sign a checkpoint for this activity root.
 pub async fn request_signed_checkpoint(
     api_url: &str,
@@ -616,6 +637,48 @@ mod tests {
         assert_eq!(signed.checkpoint.nonce, 9);
         assert_eq!(signed.signature.len(), 262);
         present.assert_async().await;
+    }
+
+    #[test]
+    fn write_signed_checkpoint_atomic_roundtrips_and_replaces_stale_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("latest_checkpoint.json");
+        let cp = ZkCheckpoint {
+            source_chain_id: "bitcoin".to_string(),
+            tip_height: 980056,
+            tip_hash: format!("0x{}", "11".repeat(32)),
+            indexed_from_height: 980044,
+            indexed_height: 980056,
+            activity_root: format!("0x{}", "22".repeat(32)),
+            checkpoint_time: 1_797_292_095,
+            nonce: 25,
+        };
+        let first = SignedCheckpoint {
+            checkpoint: cp.clone(),
+            signature: format!("0x{}", "33".repeat(130)),
+            signer: Some("0x00000000000000000000000000000000000000aa".to_string()),
+            digest: Some(format!("0x{}", "44".repeat(32))),
+        };
+        write_signed_checkpoint_atomic(&path, &first).unwrap();
+        let loaded: SignedCheckpoint =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(loaded.checkpoint.nonce, 25);
+        assert_eq!(loaded.signature, first.signature);
+
+        let second = SignedCheckpoint {
+            checkpoint: ZkCheckpoint {
+                nonce: 26,
+                checkpoint_time: 1_797_292_395,
+                ..cp
+            },
+            ..first
+        };
+        write_signed_checkpoint_atomic(&path, &second).unwrap();
+        let loaded: SignedCheckpoint =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(loaded.checkpoint.nonce, 26);
+        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        assert!(!tmp.exists());
     }
 
     #[test]
