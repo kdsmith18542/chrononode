@@ -1,4 +1,5 @@
 use chrononode_core::{ChainAdapter, ChronoBlock, Result, StorageBackend, StoragePointer};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::index::{sqlite::ArchivedBlockInsert, IndexBackend};
@@ -151,98 +152,89 @@ impl ArchivePipeline {
             .archive_block_atomic(&insert, &block.transactions, &block.events)
             .await?;
 
-        // Scan transactions against watch list and record activity
+        // Scan transactions against the watch list once per block instead of issuing
+        // thousands of SQL queries per block. The watch list is small and changes rarely;
+        // reloading next block preserves watch add/remove behavior at block granularity.
         let chain_id = &block.chain_id;
-        for tx in &block.transactions {
-            let sender_hex = hex::encode(&tx.sender);
-            let recipient_hex = hex::encode(&tx.recipient);
-            let tx_hash_hex = tx.tx_hash_hex();
+        let watched: HashSet<String> = self
+            .index
+            .list_watched_addresses(chain_id)
+            .await?
+            .into_iter()
+            .map(|(address, _, _, _)| address)
+            .collect();
+        if !watched.is_empty() {
+            for tx in &block.transactions {
+                let sender_hex = hex::encode(&tx.sender);
+                let recipient_hex = hex::encode(&tx.recipient);
+                let tx_hash_hex = tx.tx_hash_hex();
 
-            if self
-                .index
-                .is_address_watched(chain_id, &sender_hex)
-                .await
-                .unwrap_or(false)
-            {
-                if let Err(e) = self
-                    .index
-                    .record_activity(chain_id, &sender_hex, height, &tx_hash_hex)
-                    .await
-                {
-                    tracing::warn!("Failed to record sender activity: {}", e);
-                }
-            }
-            if self
-                .index
-                .is_address_watched(chain_id, &recipient_hex)
-                .await
-                .unwrap_or(false)
-            {
-                if let Err(e) = self
-                    .index
-                    .record_activity(chain_id, &recipient_hex, height, &tx_hash_hex)
-                    .await
-                {
-                    tracing::warn!("Failed to record recipient activity: {}", e);
-                }
-            }
-
-            // Batched payouts put the watched address in a later vout while
-            // the tx-level recipient is the first output. Record activity for
-            // every output address the adapter captured.
-            for address in extra_output_addresses(tx) {
-                if self
-                    .index
-                    .is_address_watched(chain_id, &address)
-                    .await
-                    .unwrap_or(false)
-                {
+                if watched_address_matches(&watched, &sender_hex) {
                     if let Err(e) = self
                         .index
-                        .record_activity(chain_id, &address, height, &tx_hash_hex)
+                        .record_activity(chain_id, &sender_hex, height, &tx_hash_hex)
                         .await
                     {
-                        tracing::warn!("Failed to record output activity: {}", e);
+                        tracing::warn!("Failed to record sender activity: {}", e);
+                    }
+                }
+                if watched_address_matches(&watched, &recipient_hex) {
+                    if let Err(e) = self
+                        .index
+                        .record_activity(chain_id, &recipient_hex, height, &tx_hash_hex)
+                        .await
+                    {
+                        tracing::warn!("Failed to record recipient activity: {}", e);
+                    }
+                }
+
+                // Batched payouts put the watched address in a later vout while
+                // the tx-level recipient is the first output. Record activity for
+                // every output address the adapter captured.
+                for address in extra_output_addresses(tx) {
+                    if watched_address_matches(&watched, &address) {
+                        if let Err(e) = self
+                            .index
+                            .record_activity(chain_id, &address, height, &tx_hash_hex)
+                            .await
+                        {
+                            tracing::warn!("Failed to record output activity: {}", e);
+                        }
                     }
                 }
             }
-        }
 
-        // UTXO spends: an input names `txid:vout`, not an address, so the
-        // tx-level sender never matches a watched wallet. Prefer the adapter's prevout address
-        // (captured for Esplora / Core verbosity 3), then fall back to resolving only inputs
-        // without a prevout address in the UTXO table. A wallet that moved its coins out must
-        // not look dormant.
-        for tx in &block.transactions {
-            let tx_hash_hex = tx.tx_hash_hex();
-            let (mut spent_owners, unresolved_outpoints) =
-                extra_input_addresses_and_unresolved_outpoints(tx);
-            for (prev_txid, prev_vout) in unresolved_outpoints {
-                if let Ok(Some(owner)) = self
-                    .index
-                    .get_utxo_address(chain_id, &prev_txid, prev_vout)
-                    .await
-                {
-                    if !owner.is_empty() {
-                        spent_owners.push(owner);
-                    }
-                }
-            }
-            spent_owners.sort();
-            spent_owners.dedup();
-            for owner in spent_owners {
-                if self
-                    .index
-                    .is_address_watched(chain_id, &owner)
-                    .await
-                    .unwrap_or(false)
-                {
-                    if let Err(e) = self
+            // UTXO spends: an input names `txid:vout`, not an address, so the
+            // tx-level sender never matches a watched wallet. Prefer the adapter's prevout address
+            // (captured for Esplora / Core verbosity 3), then fall back to resolving only inputs
+            // without a prevout address in the UTXO table. A wallet that moved its coins out must
+            // not look dormant.
+            for tx in &block.transactions {
+                let tx_hash_hex = tx.tx_hash_hex();
+                let (mut spent_owners, unresolved_outpoints) =
+                    extra_input_addresses_and_unresolved_outpoints(tx);
+                for (prev_txid, prev_vout) in unresolved_outpoints {
+                    if let Ok(Some(owner)) = self
                         .index
-                        .record_activity(chain_id, &owner, height, &tx_hash_hex)
+                        .get_utxo_address(chain_id, &prev_txid, prev_vout)
                         .await
                     {
-                        tracing::warn!("Failed to record spend activity: {}", e);
+                        if !owner.is_empty() {
+                            spent_owners.push(owner);
+                        }
+                    }
+                }
+                spent_owners.sort();
+                spent_owners.dedup();
+                for owner in spent_owners {
+                    if watched_address_matches(&watched, &owner) {
+                        if let Err(e) = self
+                            .index
+                            .record_activity(chain_id, &owner, height, &tx_hash_hex)
+                            .await
+                        {
+                            tracing::warn!("Failed to record spend activity: {}", e);
+                        }
                     }
                 }
             }
@@ -545,9 +537,38 @@ pub fn spent_outpoints(tx: &chrononode_core::ChronoTx) -> Vec<(String, u32)> {
         .collect()
 }
 
+/// Match a probe address (raw or hex-encoded) against raw watch-list entries using
+/// the same key expansion as `SqliteIndex::is_address_watched`.
+fn watched_address_matches(watched: &HashSet<String>, address: &str) -> bool {
+    chrononode_core::evidence::address_index_keys(address)
+        .iter()
+        .any(|key| watched.contains(key))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watched_address_matching_handles_raw_and_hex_forms() {
+        let watched: HashSet<String> = ["1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".to_string()]
+            .into_iter()
+            .collect();
+        assert!(watched_address_matches(
+            &watched,
+            "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
+        ));
+        let hex_probe = hex::encode("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".as_bytes());
+        assert!(watched_address_matches(&watched, &hex_probe));
+        assert!(!watched_address_matches(&watched, "1OtherAddress"));
+
+        let watched_hex: HashSet<String> = [hex_probe.clone()].into_iter().collect();
+        assert!(watched_address_matches(
+            &watched_hex,
+            "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
+        ));
+        assert!(!watched_address_matches(&watched_hex, "1OtherAddress"));
+    }
 
     fn tx_with_extra(extra: serde_json::Value) -> chrononode_core::ChronoTx {
         chrononode_core::ChronoTx {
