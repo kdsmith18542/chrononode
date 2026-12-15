@@ -91,12 +91,41 @@ impl SparseMerkleTree {
         Ok(siblings)
     }
 
+    #[cfg(test)]
+    fn prove_by_key_for_test(&self, key: [u8; 32]) -> Vec<[u8; 32]> {
+        let mut siblings = Vec::with_capacity(TREE_DEPTH);
+        for i in 0..TREE_DEPTH {
+            let depth = TREE_DEPTH - i;
+            let mut prefix = prefix_at(&key, depth);
+            flip_bit(&mut prefix, depth - 1);
+            siblings.push(self.node_or_empty(depth as u16, prefix));
+        }
+        siblings
+    }
+
     fn node_or_empty(&self, depth: u16, prefix: [u8; 32]) -> [u8; 32] {
         self.nodes
             .get(&(depth, prefix))
             .copied()
             .unwrap_or(self.empty[TREE_DEPTH - depth as usize])
     }
+}
+
+fn subtree_root(
+    leaves: &[([u8; 32], [u8; 32])],
+    depth: usize,
+    empty: &[[u8; 32]; TREE_DEPTH + 1],
+) -> [u8; 32] {
+    if leaves.is_empty() {
+        return empty[TREE_DEPTH - depth];
+    }
+    if depth == TREE_DEPTH {
+        return leaves[0].1;
+    }
+    let split = leaves.partition_point(|(key, _)| key_bit(key, depth) == 0);
+    let left = subtree_root(&leaves[..split], depth + 1, empty);
+    let right = subtree_root(&leaves[split..], depth + 1, empty);
+    hash_pair(&left, &right)
 }
 
 /// Compute the SMT root directly from a leaf set without materialising the per-depth node cache.
@@ -107,23 +136,45 @@ pub fn root_from_leaves(mut leaves: Vec<([u8; 32], [u8; 32])>) -> [u8; 32] {
         return empty[TREE_DEPTH];
     }
     leaves.sort_by_key(|a| a.0);
-    fn subtree(
-        leaves: &[([u8; 32], [u8; 32])],
-        depth: usize,
-        empty: &[[u8; 32]; TREE_DEPTH + 1],
-    ) -> [u8; 32] {
-        if leaves.is_empty() {
-            return empty[TREE_DEPTH - depth];
+    subtree_root(&leaves, 0, &empty)
+}
+
+/// Produce the 256 leaf-to-root siblings and root for `target_key` directly from a leaf set.
+/// Like [`root_from_leaves`], this avoids the O(256n) in-memory node cache used by
+/// [`SparseMerkleTree`], which otherwise exhausts memory for indexes with millions of leaves.
+pub fn proof_from_leaves(
+    mut leaves: Vec<([u8; 32], [u8; 32])>,
+    target_key: &[u8; 32],
+) -> Result<(Vec<[u8; 32]>, [u8; 32]), &'static str> {
+    leaves.sort_by_key(|a| a.0);
+    let target_pos = leaves
+        .binary_search_by_key(target_key, |(key, _)| *key)
+        .map_err(|_| "wallet is not in the activity index")?;
+    let empty = empty_hashes();
+    let target_leaf = leaves[target_pos].1;
+    let mut siblings_top_down = Vec::with_capacity(TREE_DEPTH);
+    let mut slice: &[([u8; 32], [u8; 32])] = &leaves;
+    for depth in 0..TREE_DEPTH {
+        let split = slice.partition_point(|(key, _)| key_bit(key, depth) == 0);
+        if key_bit(target_key, depth) == 0 {
+            siblings_top_down.push(subtree_root(&slice[split..], depth + 1, &empty));
+            slice = &slice[..split];
+        } else {
+            siblings_top_down.push(subtree_root(&slice[..split], depth + 1, &empty));
+            slice = &slice[split..];
         }
-        if depth == TREE_DEPTH {
-            return leaves[0].1;
-        }
-        let split = leaves.partition_point(|(key, _)| key_bit(key, depth) == 0);
-        let left = subtree(&leaves[..split], depth + 1, empty);
-        let right = subtree(&leaves[split..], depth + 1, empty);
-        hash_pair(&left, &right)
     }
-    subtree(&leaves, 0, &empty)
+    let mut node = target_leaf;
+    for depth in (0..TREE_DEPTH).rev() {
+        let sibling = siblings_top_down[depth];
+        node = if key_bit(target_key, depth) == 0 {
+            hash_pair(&node, &sibling)
+        } else {
+            hash_pair(&sibling, &node)
+        };
+    }
+    siblings_top_down.reverse();
+    Ok((siblings_top_down, node))
 }
 
 /// First `depth` bits of `key`, right-padded with zeros.
@@ -221,6 +272,28 @@ mod tests {
             .prove("bitcoin", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa")
             .is_err());
         assert_eq!(tree.root(), empty_hashes()[TREE_DEPTH]);
+    }
+
+    #[test]
+    fn proof_from_leaves_matches_incremental_tree() {
+        let mut tree = SparseMerkleTree::new();
+        let mut entries = Vec::new();
+        for i in 0u16..64 {
+            let mut key_bytes = [0u8; 32];
+            key_bytes[0] = (i.wrapping_mul(37) % 251) as u8;
+            key_bytes[1] = (i.wrapping_mul(17)) as u8;
+            let leaf = activity_leaf(100 + i as u64, 1 + (i % 7) as u64);
+            tree.insert_key(key_bytes, leaf);
+            entries.push((key_bytes, leaf));
+        }
+        for (target, leaf) in &entries {
+            let expected = tree.prove_by_key_for_test(*target);
+            let (siblings, root) = proof_from_leaves(entries.clone(), target).unwrap();
+            assert_eq!(siblings, expected);
+            assert_eq!(root, tree.root());
+            assert!(verify_activity_proof(target, leaf, &siblings, &root));
+        }
+        assert!(proof_from_leaves(entries, &key(255)).is_err());
     }
 
     #[test]

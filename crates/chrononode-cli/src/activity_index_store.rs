@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrononode_core::activity_index::{root_from_leaves, SparseMerkleTree};
+use chrononode_core::activity_index::{proof_from_leaves, root_from_leaves, SparseMerkleTree};
 use chrononode_core::smt::{activity_key, activity_leaf, canonicalize_address};
 use chrononode_core::{ChronoBlock, Result};
 use serde::{Deserialize, Serialize};
@@ -199,6 +199,8 @@ impl StoredActivityIndex {
     }
 
     /// Inclusion proof for a canonical wallet: (entry, 256 siblings leaf-to-root, root).
+    /// Computes the path directly from sorted leaves (O(n) memory) instead of building the
+    /// 256n-node in-memory tree, which is too large for multi-million-leaf indexes.
     pub fn prove(
         &self,
         chain_id: &str,
@@ -210,9 +212,18 @@ impl StoredActivityIndex {
             .get(&canonical)
             .copied()
             .ok_or_else(|| format!("wallet {} is not in the activity index", canonical))?;
-        let tree = self.tree();
-        let siblings = tree.prove(chain_id, &canonical)?;
-        Ok((entry, siblings, tree.root()))
+        let target_key = activity_key(chain_id, &canonical)?;
+        let entries: Vec<([u8; 32], [u8; 32])> = self
+            .leaves
+            .iter()
+            .filter_map(|(wallet, entry)| {
+                activity_key(chain_id, wallet)
+                    .ok()
+                    .map(|key| (key, activity_leaf(entry.last_activity, entry.first_seen)))
+            })
+            .collect();
+        let (siblings, root) = proof_from_leaves(entries, &target_key)?;
+        Ok((entry, siblings, root))
     }
 }
 
