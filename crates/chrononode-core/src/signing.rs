@@ -1,6 +1,7 @@
 use ed25519_dalek::Signer;
 use ed25519_dalek::{Signature, SignatureError, SigningKey, VerifyingKey};
 use rand::rngs::OsRng;
+use rand::RngCore;
 use std::path::Path;
 
 #[derive(Clone)]
@@ -11,8 +12,11 @@ pub struct OperatorKeypair {
 
 impl OperatorKeypair {
     pub fn generate() -> Self {
-        let mut csprng = OsRng;
-        let signing_key = SigningKey::generate(&mut csprng);
+        // ed25519-dalek 3 uses rand_core 0.9, while the crate still uses rand 0.8.
+        // Fill a 32-byte seed from the OS CSPRNG and construct the key from it.
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        let signing_key = SigningKey::from_bytes(&seed);
         let verifying_key = signing_key.verifying_key();
         Self {
             signing_key,

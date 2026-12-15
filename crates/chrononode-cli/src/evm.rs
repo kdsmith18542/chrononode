@@ -151,10 +151,7 @@ impl EvmSubmitter {
 
         let hash = Keccak256::digest(&signing_payload);
 
-        let (sig, recid): (Signature, RecoveryId) =
-            signing_key.sign_prehash_recoverable(&hash).map_err(|e| {
-                chrononode_core::CoreError::Internal(format!("EVM signing error: {}", e))
-            })?;
+        let (sig, recid): (Signature, RecoveryId) = signing_key.sign_prehash_recoverable(&hash);
 
         let sig_bytes = sig.to_bytes();
         let r = &sig_bytes[..32];
@@ -312,7 +309,7 @@ impl EvmSubmitter {
 
 fn derive_address(signing_key: &SigningKey) -> String {
     let verifying_key = signing_key.verifying_key();
-    let encoded = verifying_key.to_encoded_point(false); // uncompressed: 04 || x || y
+    let encoded = verifying_key.to_sec1_point(false); // uncompressed: 04 || x || y
     let pk_bytes = &encoded.as_bytes()[1..]; // skip 0x04 prefix → 64 bytes
     let hash = Keccak256::digest(pk_bytes);
     format!("0x{}", hex::encode(&hash[12..]))
@@ -516,6 +513,33 @@ mod tests {
         let addr = submitter.operator_address().unwrap();
         assert!(addr.starts_with("0x"));
         assert_eq!(addr.len(), 42);
+    }
+
+    #[test]
+    fn test_operator_address_matches_known_secp256k1_vector() {
+        // Private key 1 has the well-known Ethereum address 0x7E5F...5Bdf.
+        let mut config = config_with_key();
+        config.attestation.evm_private_key = Some(format!("{:064x}", 1));
+        let submitter = EvmSubmitter::new(&config);
+        assert_eq!(
+            submitter.operator_address().unwrap(),
+            "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
+        );
+    }
+
+    #[test]
+    fn test_recoverable_prehash_signature_matches_signing_key() {
+        use k256::ecdsa::VerifyingKey;
+
+        let config = config_with_key();
+        let submitter = EvmSubmitter::new(&config);
+        let signing_key =
+            SigningKey::from_slice(submitter.private_key_bytes.as_ref().unwrap()).unwrap();
+        let prehash = Keccak256::digest(b"chrononode evm signer regression");
+        let (signature, recovery_id) = signing_key.sign_prehash_recoverable(&prehash);
+        let recovered =
+            VerifyingKey::recover_from_prehash(&prehash, &signature, recovery_id).unwrap();
+        assert_eq!(recovered, *signing_key.verifying_key());
     }
 
     #[test]

@@ -34,7 +34,7 @@ prost = "0.14"
 sha2 = "0.10"
 hex = "0.4"
 
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 
 axum = "0.8"
 tower = { version = "0.5", features = ["util", "limit"] }
@@ -48,15 +48,15 @@ zstd = "0.13"
 
 reqwest = { version = "0.13", features = ["json", "multipart"] }
 
-object_store = { version = "0.13", features = ["aws"] }
+object_store = { version = "0.14", features = ["aws"] }
 bytes = "1"
 
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 rand = "0.8"
 dirs-next = "2"
 chrono = { version = "0.4", features = ["serde"] }
 sha3 = "0.10"
-k256 = { version = "0.13", features = ["ecdsa"] }
+k256 = { version = "0.14", features = ["ecdsa"] }
 
 metrics = "0.24"
 metrics-exporter-prometheus = "0.17"
@@ -64,8 +64,8 @@ lazy_static = "1"
 moka = { version = "0.12", features = ["sync"] }
 notify = "6.1.1"
 
-utoipa = { version = "5", features = ["axum_extras"] }
-utoipa-swagger-ui = { version = "9", features = ["axum"] }
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-swagger-ui = { version = "10", features = ["axum"] }
 
 [features]
 default = []

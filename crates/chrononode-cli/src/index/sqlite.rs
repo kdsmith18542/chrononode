@@ -843,7 +843,7 @@ impl SqliteIndex {
             .connect(&db_url)
             .await
             .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
-        // Copy tables from current database to backup
+        // Copy tables from current database to backup. Table names come from this static list.
         let tables = [
             "chains",
             "archived_blocks",
@@ -852,10 +852,10 @@ impl SqliteIndex {
             "storage_objects",
         ];
         for table in &tables {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TABLE IF NOT EXISTS {} AS SELECT * FROM {}",
                 table, table
-            ))
+            )))
             .execute(&backup_pool)
             .await
             .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
@@ -1369,7 +1369,8 @@ impl SqliteIndex {
             "SELECT address FROM watched_addresses WHERE chain_id = ?1 AND address IN ({})",
             placeholders
         );
-        let mut query = sqlx::query_as::<_, (String,)>(&sql).bind(chain_id);
+        // `placeholders` contains only generated `?N` markers; values are bound below.
+        let mut query = sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(sql)).bind(chain_id);
         for key in &keys {
             query = query.bind(key);
         }
@@ -1607,8 +1608,10 @@ impl SqliteIndex {
              ORDER BY a.block_height DESC, a.last_seen_at DESC LIMIT 1",
             placeholders
         );
+        // `placeholders` contains only generated `?N` markers; values are bound below.
         let mut query =
-            sqlx::query_as::<_, (i64, String, Option<i64>)>(&activity_sql).bind(chain_id);
+            sqlx::query_as::<_, (i64, String, Option<i64>)>(sqlx::AssertSqlSafe(activity_sql))
+                .bind(chain_id);
         for key in address_keys {
             query = query.bind(key);
         }
@@ -1628,7 +1631,9 @@ impl SqliteIndex {
              ORDER BY t.block_height DESC LIMIT 1",
             placeholders
         );
-        let mut query = sqlx::query_as::<_, (i64, String, Option<i64>)>(&tx_sql).bind(chain_id);
+        let mut query =
+            sqlx::query_as::<_, (i64, String, Option<i64>)>(sqlx::AssertSqlSafe(tx_sql))
+                .bind(chain_id);
         for key in address_keys {
             query = query.bind(key);
         }
@@ -1651,7 +1656,9 @@ impl SqliteIndex {
              ORDER BY u.block_height DESC LIMIT 1",
             placeholders
         );
-        let mut query = sqlx::query_as::<_, (i64, String, Option<i64>)>(&out_sql).bind(chain_id);
+        let mut query =
+            sqlx::query_as::<_, (i64, String, Option<i64>)>(sqlx::AssertSqlSafe(out_sql))
+                .bind(chain_id);
         for key in address_keys {
             query = query.bind(key);
         }
@@ -1674,7 +1681,9 @@ impl SqliteIndex {
              ORDER BY u.spent_block_height DESC LIMIT 1",
             placeholders
         );
-        let mut query = sqlx::query_as::<_, (i64, String, Option<i64>)>(&spent_sql).bind(chain_id);
+        let mut query =
+            sqlx::query_as::<_, (i64, String, Option<i64>)>(sqlx::AssertSqlSafe(spent_sql))
+                .bind(chain_id);
         for key in address_keys {
             query = query.bind(key);
         }
