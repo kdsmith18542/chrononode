@@ -831,6 +831,18 @@ impl SqliteIndex {
         adapter_type: &str,
         block_model: &str,
     ) -> Result<()> {
+        // Avoid taking SQLite's single-writer lock on every process start. The periodic
+        // checkpoint publisher only reads the archive; issuing INSERT OR IGNORE here blocked
+        // for the full duration of an active ingest block transaction and could time out.
+        let existing: Option<(String,)> =
+            sqlx::query_as("SELECT chain_id FROM chains WHERE chain_id = ?")
+                .bind(chain_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| chrononode_core::CoreError::Storage(e.to_string()))?;
+        if existing.is_some() {
+            return Ok(());
+        }
         sqlx::query(
             "INSERT OR IGNORE INTO chains (chain_id, display_name, adapter_type, block_model, created_at)
              VALUES (?, ?, ?, ?, ?)",
