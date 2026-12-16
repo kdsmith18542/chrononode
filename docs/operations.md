@@ -251,8 +251,9 @@ CHRONONODE_SP1_ELF_V2=/var/lib/chrononode-zk/chrononode-dormancy-v2 \
 
 The v2 prover uses only the stored SMT proof and the tip block hash; it refuses to fetch the
 dormancy window. The BaaLS checkpoint endpoint is loopback-only and requires
-`BAALS_CHECKPOINT_VERIFIER`, `BAALS_CHECKPOINT_CHAIN_ID`, and the separate
-`BAALS_CHECKPOINT_PRIVATE_KEY`.
+`BAALS_CHECKPOINT_VERIFIER`, `BAALS_CHECKPOINT_CHAIN_ID`, and either the separate
+`BAALS_CHECKPOINT_PRIVATE_KEY` (EOA mode) or the Safe mode variables
+`BAALS_CHECKPOINT_SAFE_ADDRESS` plus at least two `BAALS_CHECKPOINT_SAFE_OWNER_KEYS`.
 
 Esplora pagination stops at the header `tx_count` and captures `vin[].prevout` addresses.
 `CHRONONODE_ESPLORA_PAGE_DELAY_MS` (default 250) paces pages to avoid public-endpoint HTTP 429.

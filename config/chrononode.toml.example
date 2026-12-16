@@ -133,7 +133,7 @@ default_threshold_blocks = 262800
 [dormancy.chain_thresholds]
 # luckylode = 262800
 # bitcoin = 262800
-# dogecoin = 2103840  # ~4 years (1-min blocks)
+# dogecoin = 2628000  # ~5 years (1-min blocks)
 
 # --- Attestation Submission (Phase 4) ---
 [attestation]

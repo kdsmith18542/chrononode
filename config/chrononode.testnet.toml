@@ -59,7 +59,7 @@ default_threshold_blocks = 262800
 
 [dormancy.chain_thresholds]
 bitcoin = 262800
-dogecoin = 2103840   # ~4 years at ~1-min blocks
+dogecoin = 2628000   # ~5 years at ~1-min blocks
 
 [attestation]
 # The Resurgence claim pipeline submits through BaaLS (LegacyClaimRegistry).

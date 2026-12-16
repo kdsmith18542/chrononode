@@ -1,6 +1,8 @@
 # cargo-audit configuration. The two ignored advisories below are reachable only through the
-# optional `zkvm` feature's pinned SP1 3.4.0 proving stack. The default workspace build (and the
-# production chrononode-cli binary) does not compile these crates. Reviewed 2026-12-15.
+# optional `zkvm` feature's pinned SP1 3.4.0 proving stack. The default workspace build excludes
+# these crates; the production `--features zkvm` chrononode-cli binary DOES include them (the
+# SP1 prover stack), and the ignores are accepted only until the audited SP1 3.4 migration.
+# Reviewed 2026-12-16.
 
 [advisories]
 ignore = [

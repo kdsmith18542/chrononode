@@ -58,7 +58,7 @@ pub struct DormancyConfig {
     /// Default threshold in blocks before an address is considered dormant
     #[serde(default = "default_dormancy_threshold")]
     pub default_threshold_blocks: u64,
-    /// Per-chain override thresholds, e.g.  {"bitcoin": 262800, "dogecoin": 2103840}
+    /// Per-chain override thresholds, e.g.  {"bitcoin": 262800, "dogecoin": 2628000}
     #[serde(default)]
     pub chain_thresholds: HashMap<String, u64>,
 }
