@@ -758,6 +758,19 @@ async fn cmd_prove(chain: &str, height: u64, out: Option<&str>) -> anyhow::Resul
     Ok(())
 }
 
+#[cfg(not(feature = "zkvm"))]
+#[allow(unused_variables)]
+async fn cmd_prove_zkvm(
+    chain: &str,
+    address: &str,
+    recipient: &str,
+    mock: bool,
+    out: Option<&str>,
+) -> anyhow::Result<()> {
+    anyhow::bail!("zkVM feature is not enabled. Build with --features zkvm to enable SP1 proving.");
+}
+
+#[cfg(feature = "zkvm")]
 #[allow(unused_variables, unused_mut)]
 async fn cmd_prove_zkvm(
     chain: &str,
@@ -899,6 +912,22 @@ async fn cmd_prove_zkvm(
     }
 }
 
+#[cfg(not(feature = "zkvm"))]
+#[allow(unused_variables, clippy::too_many_arguments)]
+async fn cmd_prove_zkvm_v2(
+    chain: &str,
+    address: &str,
+    recipient: &str,
+    mock: bool,
+    submit: bool,
+    baals_url: Option<&str>,
+    threshold_blocks: Option<u64>,
+    out: Option<&str>,
+) -> anyhow::Result<()> {
+    anyhow::bail!("zkVM feature is not enabled. Build with --features zkvm to enable SP1 proving.");
+}
+
+#[cfg(feature = "zkvm")]
 #[allow(unused_variables, clippy::too_many_arguments)]
 async fn cmd_prove_zkvm_v2(
     chain: &str,
